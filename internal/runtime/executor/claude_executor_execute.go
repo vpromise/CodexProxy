@@ -60,6 +60,8 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	originalPayload := originalPayloadSource
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, false, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
+	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
+	controls := callerClaudeMessageControls(originalPayload, strictMessages)
 	confirmedClaudeCode := claudeCodeDetection.Confirmed
 	if nativeAnthropic && !confirmedClaudeCode {
 		if errBeta := validateClaudeMessagesBetas(originalPayload, incomingHeaders); errBeta != nil {
@@ -96,7 +98,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	// deliberately pair
 	// thinking:{type:"disabled"} with output_config.effort. The generic
 	// pipeline validates the request before the measured representation is restored.
-	body, err = applyClaudeRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
+	body, err = applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
 	if err != nil {
 		return resp, err
 	}
@@ -229,7 +231,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
 		validation.Stream = upstreamStream
-		if err := validateNativeClaudeMessages(originalPayload, body, req, finalModel, validation, touchedPayloadPaths); err != nil {
+		if err := validateNativeClaudeMessages(controls.forLocalValidation(originalPayload), body, req, finalModel, validation, touchedPayloadPaths); err != nil {
 			return resp, err
 		}
 	}
@@ -277,7 +279,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			bodyForUpstream, oauthToolNamesReverseMap = prepareClaudeOAuthToolNamesForUpstream(bodyForUpstream, mcpAliases)
 		}
 	}
-	bodyForUpstream = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, bodyForUpstream, baseModel, preserveNativePrefix || helps.APIKeyModelIsCompat(req))
+	bodyForUpstream = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, bodyForUpstream, baseModel, strictMessages || preserveNativePrefix || helps.APIKeyModelIsCompat(req))
 	if fp.ApplyCLIIdentity {
 		bodyForUpstream, err = applyClaudeCLIIdentity(bodyForUpstream, auth, apiKey, claudeSessionID, fp.SynthesizeIdentity)
 		if err != nil {
@@ -297,6 +299,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	if errReplay != nil {
 		return resp, errReplay
 	}
+	bodyForUpstream = controls.restoreForUpstream(bodyForUpstream)
 	cchBilling := ""
 	if cchSigning && !helps.ClaudeThreadContinues(bodyForUpstream) {
 		if !nativeHelperProfile || claudeBodyNeedsBillingFallback(bodyForUpstream) {
@@ -314,7 +317,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		return resp, errMidSystem
 	}
 	if isAnthropicUpstreamBase(baseURL) {
-		if errThinking := helps.ValidateFinalClaudeThinking(bodyForUpstream, req); errThinking != nil {
+		if errThinking := helps.ValidateFinalClaudeThinking(controls.forLocalValidation(bodyForUpstream), req); errThinking != nil {
 			return resp, errThinking
 		}
 	}
@@ -353,6 +356,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	threadState, errThread := e.prepareClaudeThreadBetas(ctx, httpReq, auth, req, opts, bodyForUpstream, extraBetas, incomingHeaders, touchedPayloadPaths, threadScope, cloaked, oauthToolNamesReverseMap)
 	if errThread != nil {
 		return resp, errThread
+	}
+	if strictMessages {
+		preserveCallerClaudeMessageBetas(httpReq.Header, incomingHeaders)
 	}
 	fastRequest := isAnthropicUpstreamBase(baseURL) && claudeRequestIsFast(httpReq, bodyForUpstream)
 	authID, authLabel, authType, authValue := claudeAuthLogIdentity(auth)
@@ -421,6 +427,11 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		helps.LogWithRequestID(ctx).Debugf("request error, error status: %d, error message: %s", httpResp.StatusCode, helps.SummarizeErrorBody(httpResp.Header.Get("Content-Type"), b))
 		if errClose := errBody.Close(); errClose != nil {
 			log.Errorf("response body close error: %v", errClose)
+		}
+		if strictMessages {
+			if rejection := claudeMessagesValidationRejection(httpResp, b); rejection != nil {
+				return resp, rejection
+			}
 		}
 		if fastRequest {
 			return resp, newClaudeFastDirectResponseError(httpResp, b)
