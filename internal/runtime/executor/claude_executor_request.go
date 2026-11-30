@@ -133,6 +133,91 @@ var claudeMessagesTrackedPayloadPaths = append(
 	claudeNativeValidationFields...,
 )
 
+// These caller values must reach Anthropic unchanged. The compatibility
+// pipeline can generate a token limit or interpret a zero budget as "off".
+type claudeMessageControls struct {
+	missingMaxTokens bool
+	zeroBudget       gjson.Result
+}
+
+func callerClaudeMessageControls(payload []byte, strict bool) claudeMessageControls {
+	var controls claudeMessageControls
+	if !strict || !gjson.ParseBytes(payload).IsObject() {
+		return controls
+	}
+	controls.missingMaxTokens = !gjson.GetBytes(payload, "max_tokens").Exists()
+	thinking := gjson.GetBytes(payload, "thinking")
+	if budget := thinking.Get("budget_tokens"); thinking.Get("type").String() == "enabled" && budget.Type == gjson.Number && budget.Num == 0 {
+		controls.zeroBudget = thinking
+	}
+	return controls
+}
+
+func (controls claudeMessageControls) forLocalValidation(body []byte) []byte {
+	if controls.zeroBudget.Exists() {
+		body, _ = sjson.DeleteBytes(body, "thinking")
+	}
+	return body
+}
+
+func (controls claudeMessageControls) restoreForUpstream(body []byte) []byte {
+	if controls.missingMaxTokens {
+		body, _ = sjson.DeleteBytes(body, "max_tokens")
+	}
+	if controls.zeroBudget.Exists() {
+		body, _ = sjson.SetRawBytes(body, "thinking", []byte(controls.zeroBudget.Raw))
+	}
+	return body
+}
+
+// Let Anthropic validate caller-supplied header values after the CLI profile
+// has added the credential and request-specific betas.
+func preserveCallerClaudeMessageBetas(outgoing, incoming http.Header) {
+	values := outgoing.Values("Anthropic-Beta")
+	originalCount := len(values)
+	seen := claudeRequestedBetas(strings.Join(values, ","), nil)
+	for _, line := range helps.HeaderValuesCaseInsensitive(incoming, "Anthropic-Beta") {
+		for _, beta := range strings.Split(line, ",") {
+			beta = strings.TrimSpace(beta)
+			if beta != "" && !seen[beta] {
+				values = append(values, beta)
+				seen[beta] = true
+			}
+		}
+	}
+	if len(values) != originalCount {
+		outgoing.Set("Anthropic-Beta", strings.Join(values, ","))
+	}
+}
+
+// Preserve Anthropic's original message, field path and request ID for these
+// four validation failures. These errors belong to the request, so they do not
+// need to be retried on a different credential.
+func claudeMessagesValidationRejection(resp *http.Response, body []byte) error {
+	if resp.StatusCode != http.StatusBadRequest ||
+		gjson.GetBytes(body, "type").String() != "error" ||
+		gjson.GetBytes(body, "error.type").String() != "invalid_request_error" {
+		return nil
+	}
+	message := gjson.GetBytes(body, "error.message").String()
+	switch {
+	case strings.HasPrefix(message, "Unexpected value(s)") && strings.Contains(message, "`anthropic-beta`"):
+	case message == "max_tokens: Field required":
+	case strings.HasPrefix(message, "thinking.enabled.budget_tokens:"):
+	case strings.HasPrefix(message, "messages.") &&
+		(strings.Contains(message, "Invalid `signature` in `thinking` block") ||
+			strings.HasSuffix(message, ".thinking.signature: Field required")):
+	default:
+		return nil
+	}
+	headers := make(http.Header)
+	headers.Set("Content-Type", "application/json")
+	if requestID := resp.Header.Get("Request-Id"); requestID != "" {
+		headers.Set("Request-Id", requestID)
+	}
+	return &cliproxyexecutor.RequestTerminatedError{HTTPStatus: resp.StatusCode, Header: headers, Body: body}
+}
+
 // validateClaudeMessagesBetas checks caller-owned features before CLI compatibility
 // logic can synthesize the corresponding headers.
 func validateClaudeMessagesBetas(payload []byte, headers http.Header) error {
