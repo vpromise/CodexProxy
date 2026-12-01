@@ -74,8 +74,12 @@ func (h *ClaudeCodeAPIHandler) Models() []map[string]any {
 //   - c: The Gin context for the request.
 func (h *ClaudeCodeAPIHandler) ClaudeMessages(c *gin.Context) {
 	EnsureRequestID(c)
-	rawJSON, ok := readClaudeRequestBody(c)
+	rawJSON, ok := readClaudeRequestBody(c, h.Cfg != nil && h.Cfg.ClaudeCode.NativeAPICompatibility)
 	if !ok {
+		return
+	}
+
+	if h.Cfg != nil && h.Cfg.ClaudeCode.NativeAPICompatibility && !validateNativeClaudeRequestEnvelope(c, rawJSON) {
 		return
 	}
 
@@ -99,8 +103,12 @@ func (h *ClaudeCodeAPIHandler) ClaudeMessages(c *gin.Context) {
 //   - c: The Gin context for the request.
 func (h *ClaudeCodeAPIHandler) ClaudeCountTokens(c *gin.Context) {
 	EnsureRequestID(c)
-	rawJSON, ok := readClaudeRequestBody(c)
+	rawJSON, ok := readClaudeRequestBody(c, h.Cfg != nil && h.Cfg.ClaudeCode.NativeAPICompatibility)
 	if !ok {
+		return
+	}
+
+	if h.Cfg != nil && h.Cfg.ClaudeCode.NativeAPICompatibility && !validateNativeClaudeRequestEnvelope(c, rawJSON) {
 		return
 	}
 
@@ -125,7 +133,26 @@ func (h *ClaudeCodeAPIHandler) ClaudeCountTokens(c *gin.Context) {
 	cliCancel()
 }
 
-func readClaudeRequestBody(c *gin.Context) ([]byte, bool) {
+func validateNativeClaudeRequestEnvelope(c *gin.Context, raw []byte) bool {
+	if strings.TrimSpace(c.GetHeader("Anthropic-Version")) == "" {
+		WriteProtocolError(c, http.StatusBadRequest, "anthropic-version: header is required")
+		return false
+	}
+	model := gjson.GetBytes(raw, "model")
+	switch {
+	case !model.Exists():
+		WriteProtocolError(c, http.StatusBadRequest, "model: Field required")
+	case model.Type != gjson.String:
+		WriteProtocolError(c, http.StatusBadRequest, "model: Input should be a valid string")
+	case model.String() == "":
+		WriteProtocolError(c, http.StatusBadRequest, "model: String should have at least 1 character")
+	default:
+		return true
+	}
+	return false
+}
+
+func readClaudeRequestBody(c *gin.Context, native bool) ([]byte, bool) {
 	rawJSON, err := handlers.ReadStrictJSONRequestBody(c, RequestBodyMaxBytes)
 	if err == nil {
 		return rawJSON, true
@@ -133,6 +160,16 @@ func readClaudeRequestBody(c *gin.Context) ([]byte, bool) {
 
 	status := http.StatusBadRequest
 	message := fmt.Sprintf("Invalid request: %v", err)
+	if native && rawJSON != nil && !json.Valid(rawJSON) {
+		message = "The request body is not valid JSON"
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			if trimmed := bytes.TrimSpace(rawJSON); len(trimmed) != 0 && trimmed[len(trimmed)-1] == ':' {
+				line := bytes.Count(rawJSON, []byte{'\n'}) + 1
+				column := len(rawJSON) - bytes.LastIndexByte(rawJSON, '\n') - 1
+				message = fmt.Sprintf("The request body is not valid JSON: EOF while parsing a value at line %d column %d", line, column)
+			}
+		}
+	}
 	if errors.Is(err, handlers.ErrRequestBodyTooLarge) {
 		status = http.StatusRequestEntityTooLarge
 		message = fmt.Sprintf("Request body exceeds the %d byte limit", RequestBodyMaxBytes)
@@ -162,6 +199,10 @@ func rewriteClaudeDDModelInBody(rawJSON []byte) []byte {
 // Parameters:
 //   - c: The Gin context for the request.
 func (h *ClaudeCodeAPIHandler) ClaudeModels(c *gin.Context) {
+	if h.Cfg != nil && h.Cfg.ClaudeCode.NativeAPICompatibility && h.Cfg.ClaudeCode.OfficialModelDiscovery {
+		h.officialClaudeModels(c)
+		return
+	}
 	disableCloaking := h.Cfg != nil && h.Cfg.ClaudeCode.DisableCloakingModelList
 	c.JSON(http.StatusOK, claudemodels.BuildResponse(h.ModelsForRequest(c, "claude", h.Models()), disableCloaking))
 }
@@ -483,6 +524,9 @@ func claudeErrorStatus(msg *interfaces.ErrorMessage) int {
 	if msg != nil && msg.StatusCode > 0 {
 		status = msg.StatusCode
 	}
+	if _, ok := claudeUnknownModel(msg); ok {
+		return http.StatusNotFound
+	}
 	if msg != nil && !msg.DirectResponse && coreauth.IsModelCooldownError(msg.Error) {
 		if coreauth.IsQuotaCooldownError(msg.Error) {
 			return http.StatusTooManyRequests
@@ -490,6 +534,17 @@ func claudeErrorStatus(msg *interfaces.ErrorMessage) int {
 		return claudeOverloadedStatus
 	}
 	return status
+}
+
+func claudeUnknownModel(msg *interfaces.ErrorMessage) (string, bool) {
+	if msg == nil || msg.DirectResponse || msg.StatusCode != http.StatusBadRequest || msg.Error == nil {
+		return "", false
+	}
+	body := clienterror.ErrorResponseBody(msg.Error)
+	if gjson.GetBytes(body, "error.code").String() != "model_not_found" {
+		return "", false
+	}
+	return strings.CutPrefix(gjson.GetBytes(body, "error.message").String(), "unknown provider for model ")
 }
 
 func (h *ClaudeCodeAPIHandler) toClaudeError(msg *interfaces.ErrorMessage) claudeErrorResponse {
@@ -512,6 +567,12 @@ func claudeCooldownRetryAfter(msg *interfaces.ErrorMessage) string {
 func (h *ClaudeCodeAPIHandler) toClaudeErrorWithRetryAfter(msg *interfaces.ErrorMessage, retryAfter string) claudeErrorResponse {
 	status := claudeErrorStatus(msg)
 	errText := http.StatusText(status)
+	if model, ok := claudeUnknownModel(msg); ok {
+		return claudeErrorResponse{
+			Type:  "error",
+			Error: claudeErrorDetail{Type: "not_found_error", Message: "model: " + model},
+		}
+	}
 	if msg != nil && !msg.DirectResponse && coreauth.IsModelCooldownError(msg.Error) {
 		if coreauth.IsQuotaCooldownError(msg.Error) {
 			message := "Rate limit reached. Please try again later."
@@ -671,6 +732,9 @@ func claudeErrorDetailFromText(status int, errText string) (string, string) {
 		}
 	}
 
+	if errType == "<nil>" {
+		errType = claudeErrorTypeFromStatus(status)
+	}
 	return errType, message
 }
 
@@ -722,6 +786,18 @@ func (h *ClaudeCodeAPIHandler) claudeErrorBodyWithRetryAfter(msg *interfaces.Err
 	}
 	if msg != nil && msg.DirectResponse {
 		return bytes.Clone(msg.Body)
+	}
+	// A native error with a matching response header is already in wire format.
+	// Keep authentication/rotation decisions in the executor unchanged.
+	if msg != nil && json.Valid(upstream) {
+		id := gjson.GetBytes(upstream, "request_id").String()
+		kind := gjson.GetBytes(upstream, "error.type")
+		if claudeWireRequestID.MatchString(id) && id == msg.Addon.Get("Request-Id") &&
+			gjson.GetBytes(upstream, "type").String() == "error" &&
+			kind.Type == gjson.String && kind.String() != "" && kind.String() != "<nil>" &&
+			gjson.GetBytes(upstream, "error.message").String() != "" {
+			return upstream
+		}
 	}
 	body, _ := json.Marshal(h.toClaudeErrorWithRetryAfter(msg, retryAfter))
 	return body

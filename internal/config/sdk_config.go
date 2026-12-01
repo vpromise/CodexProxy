@@ -67,6 +67,15 @@ type SDKConfig struct {
 
 // ClaudeCodeConfig configures Claude Code compatibility behavior.
 type ClaudeCodeConfig struct {
+	// NativeAPICompatibility preserves caller prompts and wire behavior for first-party Claude requests.
+	NativeAPICompatibility bool `yaml:"native-api-compatibility,omitempty" json:"native-api-compatibility,omitempty"`
+
+	// OfficialModelDiscovery refreshes the first-party model catalog per OAuth credential.
+	OfficialModelDiscovery bool `yaml:"official-model-discovery,omitempty" json:"official-model-discovery,omitempty"`
+
+	// PreferShortModelIDs lists verified short aliases in the native Claude catalog.
+	PreferShortModelIDs bool `yaml:"prefer-short-model-ids,omitempty" json:"prefer-short-model-ids,omitempty"`
+
 	// DisableCloakingModelList disables model ID cloaking in Anthropic model list responses.
 	DisableCloakingModelList bool `yaml:"disable-cloaking-model-list" json:"disable-cloaking-model-list"`
 

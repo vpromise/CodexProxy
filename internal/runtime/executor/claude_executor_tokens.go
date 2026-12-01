@@ -141,6 +141,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, true, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
+	nativeWire := nativeAnthropic && !helps.APIKeyModelIsCompat(req) && e.cfg != nil && e.cfg.ClaudeCode.NativeAPICompatibility
 	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, upstreamModel)
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
@@ -181,7 +182,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	// Messages path.
 	policy, settings := resolveClaudeWirePolicy(e.cfg, auth, apiKey, confirmedClaudeCode)
 	nativePrefix := nativeAnthropic && helps.ClaudeModelChecksThinkingPrefix(req, upstreamModel)
-	cloaked := policy.Cloak && !preserveClaudeCallerCache(body, policy, settings, nativePrefix)
+	cloaked := !nativeWire && policy.Cloak && !preserveClaudeCallerCache(body, policy, settings, nativePrefix)
 	nativePassthrough := confirmedClaudeCode && !cloaked
 	body = restoreClaudeHelperOutputConfigIfEligible(nativeThinkingWire, body, req, opts, from.String(), to.String(), claudeCodeDetection, nativePassthrough)
 	if cloaked {
@@ -197,7 +198,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 
 	preserveNativePrefix := nativeAnthropic && !cloaked && helps.ClaudeModelChecksThinkingPrefix(req, gjson.GetBytes(body, "model").String())
-	if !preserveNativePrefix {
+	if !nativeWire && !preserveNativePrefix {
 		body = enforceCacheControlLimit(body, 4)
 		body = normalizeCacheControlTTL(body)
 	}
@@ -228,12 +229,12 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	// to the measured one: Claude Code 2.1.220 count_tokens carries exactly model,
 	// messages and tools, never a system block.
 	alignCLICountTokensShape := fp.ProfileClaudeCodeCLI
-	if directAnthropic || alignCLICountTokensShape {
+	if !nativeWire && (directAnthropic || alignCLICountTokensShape) {
 		body, _ = sjson.DeleteBytes(body, "metadata")
 		body, _ = sjson.DeleteBytes(body, "context_management")
 		body, _ = sjson.DeleteBytes(body, "diagnostics")
 	}
-	if alignCLICountTokensShape {
+	if alignCLICountTokensShape && !nativeWire {
 		body = util.StripClaudeCodeAttributionSystem(body)
 	}
 	// Runs on the finished body: payload rules can rewrite model and messages
@@ -253,6 +254,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	if errHeaders := applyClaudeHeadersWithNativeProfile(httpReq, auth, apiKey, false, extraBetas, body, e.cfg, incomingHeaders, nativePassthrough, false, usesNativeContract, claudeSessionID); errHeaders != nil {
 		return cliproxyexecutor.Response{}, errHeaders
+	}
+	if nativeWire {
+		preserveNativeClaudeMessageBetas(httpReq.Header, incomingHeaders, extraBetas)
 	}
 	if fp.ProfileClaudeCodeCLI || cloaked || nativePassthrough {
 		helps.ApplyClaudeCodeRequestMetadata(httpReq, body, incomingHeaders, confirmedClaudeCode, nil)

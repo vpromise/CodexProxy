@@ -4,7 +4,9 @@
 package registry
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -25,6 +27,8 @@ const (
 
 // ModelInfo represents information about an available model
 type ModelInfo struct {
+	OfficialClaudeModel json.RawMessage `json:"-"`
+
 	// ID is the unique identifier for the model
 	ID string `json:"id"`
 	// Object type for the model (typically "model")
@@ -610,6 +614,7 @@ func cloneModelInfo(model *ModelInfo) *ModelInfo {
 		return nil
 	}
 	copyModel := *model
+	copyModel.OfficialClaudeModel = bytes.Clone(model.OfficialClaudeModel)
 	if len(model.SupportedGenerationMethods) > 0 {
 		copyModel.SupportedGenerationMethods = append([]string(nil), model.SupportedGenerationMethods...)
 	}
@@ -1501,6 +1506,16 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string) 
 		return result
 
 	case "claude":
+		if len(model.OfficialClaudeModel) != 0 {
+			var record map[string]any
+			if json.Unmarshal(model.OfficialClaudeModel, &record) == nil {
+				if id, ok := record["id"].(string); ok && id != model.ID {
+					record["canonical_id"] = id
+					record["id"] = model.ID
+				}
+				return record
+			}
+		}
 		result := map[string]any{
 			"id":       model.ID,
 			"object":   "model",

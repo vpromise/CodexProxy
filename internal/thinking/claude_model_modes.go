@@ -56,7 +56,7 @@ func ValidateNativeClaudeModelRequest(body []byte, modelInfo *registry.ModelInfo
 	model := claudeThinkingModel(modelInfo)
 	if forcedTool {
 		if mode == "enabled" {
-			return invalid("manual thinking does not support forced tool choice")
+			return invalid("Thinking may not be enabled when tool_choice forces tool use.")
 		}
 		switch model {
 		case "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2":
@@ -77,7 +77,13 @@ func ValidateNativeClaudeModelRequest(body []byte, modelInfo *registry.ModelInfo
 		return nil
 	}
 	if _, err := time.Parse(time.DateOnly, opts.APIVersion); err == nil && opts.APIVersion >= "2026-10-21" {
-		return invalid("temperature, top_p and top_k are not supported by this Anthropic API version")
+		field := "top_k"
+		if temperature.Exists() {
+			field = "temperature"
+		} else if topP.Exists() {
+			field = "top_p"
+		}
+		return invalid(field + ": Extra inputs are not permitted")
 	}
 	switch model {
 	case "claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5",

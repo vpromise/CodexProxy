@@ -4,11 +4,14 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/api/handlers"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 // RequestBodyMaxBytes limits both encoded and decoded Claude API request bodies.
@@ -18,6 +21,8 @@ const (
 	claudeOverloadedStatus  = 529
 	claudeRequestIDAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 )
+
+var claudeWireRequestID = regexp.MustCompile(`^req_[A-Za-z0-9_-]{1,96}$`)
 
 type claudeErrorDetail struct {
 	Type    string `json:"type"`
@@ -111,6 +116,13 @@ func writeClaudeProtocolErrorBody(c *gin.Context, status int, body []byte) {
 		return
 	}
 	EnsureRequestID(c)
+	if json.Valid(body) && gjson.GetBytes(body, "type").String() == "error" {
+		if id := gjson.GetBytes(body, "request_id").String(); claudeWireRequestID.MatchString(id) {
+			c.Writer.Header().Set("Request-Id", id)
+		} else if updated, err := sjson.SetBytes(body, "request_id", c.Writer.Header().Get("Request-Id")); err == nil {
+			body = updated
+		}
+	}
 	appendClaudeAPIResponse(c, body)
 	if !c.Writer.Written() {
 		c.Writer.Header().Set("Content-Type", "application/json")
@@ -129,6 +141,8 @@ func claudeErrorTypeFromStatus(status int) string {
 		return "permission_error"
 	case http.StatusNotFound:
 		return "not_found_error"
+	case http.StatusConflict:
+		return "conflict_error"
 	case http.StatusRequestEntityTooLarge:
 		return "request_too_large"
 	case http.StatusTooManyRequests:

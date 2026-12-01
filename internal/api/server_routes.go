@@ -74,6 +74,14 @@ func (s *Server) setupRoutes() {
 	v1.Use(AuthMiddleware(s.accessManager), s.accountPoolMiddleware())
 	{
 		v1.GET("/models", s.unifiedModelsHandler(openaiHandlers, claudeCodeHandlers))
+		v1.GET("/models/:model", func(c *gin.Context) {
+			cfg := s.configSnapshot()
+			if cfg != nil && cfg.ClaudeCode.NativeAPICompatibility && isAnthropicModelsRequest(c) {
+				claudeCodeHandlers.ClaudeModel(c)
+				return
+			}
+			c.Status(http.StatusNotFound)
+		})
 		v1.POST("/chat/completions", openaiHandlers.ChatCompletions)
 		v1.POST("/completions", openaiHandlers.Completions)
 		v1.POST("/images/generations", openaiHandlers.ImagesGenerations)

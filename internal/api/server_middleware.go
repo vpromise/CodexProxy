@@ -93,6 +93,11 @@ func isClaudeMessagesPath(path string) bool {
 	return path == "/v1/messages" || path == "/v1/messages/count_tokens"
 }
 
+func isClaudeProtocolRequest(c *gin.Context) bool {
+	path := c.Request.URL.Path
+	return isClaudeMessagesPath(path) || ((path == "/v1/models" || strings.HasPrefix(path, "/v1/models/")) && isAnthropicModelsRequest(c))
+}
+
 func abortClaudeProtocolError(c *gin.Context, status int, message string) {
 	if c == nil {
 		return
@@ -302,8 +307,15 @@ func accessAuthMiddleware(manager *sdkaccess.Manager, realtimeError bool) gin.Ha
 			}})
 			return
 		}
-		if c.Request != nil && c.Request.URL != nil && isClaudeMessagesPath(c.Request.URL.Path) {
-			abortClaudeProtocolError(c, statusCode, err.Message)
+		if c.Request != nil && c.Request.URL != nil && isClaudeProtocolRequest(c) {
+			message := err.Message
+			switch err.Code {
+			case sdkaccess.AuthErrorCodeNoCredentials:
+				message = "x-api-key header is required"
+			case sdkaccess.AuthErrorCodeInvalidCredential:
+				message = "invalid x-api-key"
+			}
+			abortClaudeProtocolError(c, statusCode, message)
 			return
 		}
 		c.AbortWithStatusJSON(statusCode, gin.H{"error": err.Message})
@@ -349,6 +361,10 @@ func (s *Server) accountPoolMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := s.handlers.AuthManager.NewAccessRequest(c.Request.Context())
 		if err := coreauth.AccessScopeFromContext(ctx).Error(); err != nil {
+			if isClaudeProtocolRequest(c) {
+				abortClaudeProtocolError(c, http.StatusForbidden, err.Error())
+				return
+			}
 			c.AbortWithStatusJSON(403, gin.H{"error": gin.H{"message": err.Error(), "type": "permission_error", "code": "access_denied"}})
 			return
 		}

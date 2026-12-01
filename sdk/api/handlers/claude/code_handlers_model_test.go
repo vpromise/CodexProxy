@@ -3,6 +3,7 @@ package claude
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -116,5 +117,49 @@ func TestRewriteClaudeDDModelInBody(t *testing.T) {
 				t.Fatalf("model = %q, want %q; body=%s", model, tt.wantModel, string(got))
 			}
 		})
+	}
+}
+
+func TestOfficialClaudeShortModelList(t *testing.T) {
+	const short = "claude-test-short"
+	const dated = short + "-20251001"
+	const orphan = "claude-test-no-alias-20251001"
+	const lifecycle = "test-short-list"
+	reg := registry.GetGlobalRegistry()
+	var records []*registry.ModelInfo
+	for _, ids := range [][2]string{{short, dated}, {dated, dated}, {orphan, orphan}} {
+		wire, err := json.Marshal(gin.H{"id": ids[1], "lifecycle": lifecycle, "created_at": "2025-10-01"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		records = append(records, &registry.ModelInfo{ID: ids[0], Type: "claude", OfficialClaudeModel: wire})
+	}
+	reg.RegisterClient(lifecycle, "claude", records)
+	t.Cleanup(func() { reg.UnregisterClient(lifecycle) })
+	for _, tt := range []struct {
+		query  string
+		prefer bool
+		want   []string
+	}{
+		{"", true, []string{orphan, short}},
+		{"&after_id=" + orphan, true, []string{short}},
+		{"&before_id=" + short, true, []string{orphan}},
+		{"&before_id=" + dated, true, []string{orphan}},
+		{"&include_aliases=true", true, []string{orphan, short, dated}},
+		{"", false, []string{orphan, dated}},
+	} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest("GET", "/v1/models?lifecycle[]="+lifecycle+tt.query, nil)
+		handler := NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{Cfg: &sdkconfig.SDKConfig{ClaudeCode: sdkconfig.ClaudeCodeConfig{NativeAPICompatibility: true, OfficialModelDiscovery: true, PreferShortModelIDs: tt.prefer}}})
+		handler.ClaudeModels(ctx)
+		body := rec.Body.String()
+		var ids []string
+		for _, row := range gjson.Get(body, "data").Array() {
+			ids = append(ids, row.Get("id").String())
+		}
+		if rec.Code != 200 || !slices.Equal(ids, tt.want) || gjson.Get(body, "first_id").String() != tt.want[0] || gjson.Get(body, "last_id").String() != tt.want[len(tt.want)-1] {
+			t.Fatalf("prefer %v, query %q: %d %s", tt.prefer, tt.query, rec.Code, body)
+		}
 	}
 }

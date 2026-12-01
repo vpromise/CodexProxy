@@ -32,7 +32,9 @@ type Service struct {
 	claudeResponsesReplay *claudereplay.Store
 
 	// cfgMu protects concurrent access to the configuration.
-	cfgMu sync.RWMutex
+	cfgMu           sync.RWMutex
+	claudeCatalogMu sync.RWMutex
+	claudeCatalogs  map[string]claudeCatalogSnapshot
 
 	// configUpdateMu serializes config updates across watcher + home.
 	configUpdateMu sync.Mutex

@@ -172,7 +172,13 @@ func (controls claudeMessageControls) restoreForUpstream(body []byte) []byte {
 
 // Let Anthropic validate caller-supplied header values after the CLI profile
 // has added the credential and request-specific betas.
-func preserveCallerClaudeMessageBetas(outgoing, incoming http.Header) {
+func preserveNativeClaudeMessageBetas(outgoing, incoming http.Header, extraBetas []string) {
+	callerBetas := claudeRequestedBetas(strings.Join(helps.HeaderValuesCaseInsensitive(incoming, "Anthropic-Beta"), ","), extraBetas)
+	if !callerBetas[claudeRedactThinkingBeta] {
+		if existing := strings.Join(outgoing.Values("Anthropic-Beta"), ","); existing != "" {
+			outgoing.Set("Anthropic-Beta", withoutClaudeBeta(existing, claudeRedactThinkingBeta))
+		}
+	}
 	values := outgoing.Values("Anthropic-Beta")
 	originalCount := len(values)
 	seen := claudeRequestedBetas(strings.Join(values, ","), nil)

@@ -1384,6 +1384,9 @@ func preserveClaudeCallerCache(body []byte, policy claudeWirePolicy, settings cl
 	if isValidTopClaudeCacheControl(gjson.GetBytes(body, "cache_control")) {
 		return false
 	}
+	if callerClaudeSingleUserTurn(body) {
+		return countCacheControls(body) > 0
+	}
 	callerCache := false
 	forEachClaudeCacheControlBlock(body, func(_ string, block gjson.Result) {
 		cacheControl := block.Get("cache_control")
@@ -1814,6 +1817,21 @@ func forEachClaudeCacheControlBlock(payload []byte, visit func(path string, bloc
 	if top := gjson.GetBytes(payload, "cache_control"); top.IsObject() {
 		visit("", gjson.Parse(`{"cache_control":`+top.Raw+`}`))
 	}
+}
+
+func callerClaudeSingleUserTurn(payload []byte) bool {
+	messages := gjson.GetBytes(payload, "messages")
+	return messages.Get("#").Int() == 1 && messages.Get("0.role").String() == "user"
+}
+
+// stripClaudeCacheControls removes breakpoints inserted by the proxy's wire profile.
+func stripClaudeCacheControls(payload []byte) []byte {
+	forEachClaudeCacheControlBlock(payload, func(path string, block gjson.Result) {
+		if block.Get("cache_control").Exists() {
+			payload, _ = sjson.DeleteBytes(payload, claudeCacheControlPath(path))
+		}
+	})
+	return payload
 }
 
 func shouldEnsureCacheControl(payload []byte, cloaked, confirmedClaudeCode bool) bool {

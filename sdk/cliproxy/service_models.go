@@ -8,6 +8,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/modelconfig"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 )
@@ -63,7 +64,11 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 	var models []*ModelInfo
 	switch provider {
 	case "claude":
-		models = registry.GetClaudeModels()
+		if cfg != nil && cfg.ClaudeCode.OfficialModelDiscovery && executor.HasOfficialClaudeCatalog(a) {
+			models = s.officialClaudeModels(a)
+		} else {
+			models = registry.GetClaudeModels()
+		}
 		if entry := resolveConfigClaudeKeyForConfig(cfg, a); entry != nil {
 			if len(entry.Models) > 0 {
 				models = buildClaudeConfigModels(entry)

@@ -91,7 +91,7 @@ func ReadStrictJSONRequestBody(c *gin.Context, maxBytes int64) ([]byte, error) {
 	}
 
 	if err = validateJSONWithoutDuplicateKeys(raw); err != nil {
-		return nil, err
+		return raw, err
 	}
 	return raw, nil
 }

@@ -1,0 +1,175 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+)
+
+var datedClaudeModelID = regexp.MustCompile(`^(claude-[a-z0-9.-]+)-[0-9]{8}$`)
+
+// HasOfficialClaudeCatalog identifies first-party OAuth credentials with a
+// catalog endpoint. Configured compatible gateways keep their own model lists.
+func HasOfficialClaudeCatalog(auth *cliproxyauth.Auth) bool {
+	if auth == nil || auth.AuthKind() != cliproxyauth.AuthKindOAuth || !strings.EqualFold(auth.Provider, "claude") {
+		return false
+	}
+	key, base := claudeCreds(auth)
+	return key != "" && (base == "" || isAnthropicUpstreamBase(base))
+}
+
+type claudeOfficialModel struct {
+	Wire        json.RawMessage `json:"-"`
+	ID          string          `json:"id"`
+	DisplayName string          `json:"display_name"`
+	CreatedAt   time.Time       `json:"created_at"`
+	InputTokens int             `json:"max_input_tokens"`
+	MaxTokens   int             `json:"max_tokens"`
+}
+
+func (m *claudeOfficialModel) UnmarshalJSON(data []byte) error {
+	type model claudeOfficialModel
+	if err := json.Unmarshal(data, (*model)(m)); err != nil {
+		return err
+	}
+	m.Wire = append(m.Wire[:0], data...)
+	return nil
+}
+
+// FetchOfficialModels loads the catalog with the same account and transport
+// as inference. The aliases are checked with Anthropic's model lookup.
+func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxyauth.Auth) ([]*registry.ModelInfo, error) {
+	if !HasOfficialClaudeCatalog(auth) {
+		return nil, fmt.Errorf("official Claude model catalog requires a native OAuth credential")
+	}
+	key, _ := claudeCreds(auth)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	client := *helps.NewUtlsHTTPClient(ctx, e.cfg, auth, 0)
+	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+
+	fetch := func(path string, result any) (int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.anthropic.com"+path, nil)
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Anthropic-Beta", claudeOAuthBeta)
+		req.Header.Set("Anthropic-Version", "2023-06-01")
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return resp.StatusCode, fmt.Errorf("Claude model catalog returned HTTP %d", resp.StatusCode)
+		}
+		const maxCatalogBytes = 2 << 20
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
+		if err != nil {
+			return resp.StatusCode, err
+		}
+		if len(data) > maxCatalogBytes {
+			return resp.StatusCode, fmt.Errorf("Claude model catalog exceeds response size limit")
+		}
+		return resp.StatusCode, json.Unmarshal(data, result)
+	}
+
+	canonical := make(map[string]claudeOfficialModel)
+	last := ""
+	for {
+		var page struct {
+			Data    []claudeOfficialModel `json:"data"`
+			HasMore *bool                 `json:"has_more"`
+			LastID  string                `json:"last_id"`
+		}
+		path := "/v1/models?limit=100"
+		if last != "" {
+			path += "&after_id=" + url.QueryEscape(last)
+		}
+		if _, err := fetch(path, &page); err != nil {
+			return nil, err
+		}
+		if page.Data == nil || page.HasMore == nil {
+			return nil, fmt.Errorf("incomplete Claude model catalog page")
+		}
+		for _, model := range page.Data {
+			if model.ID == "" {
+				return nil, fmt.Errorf("Claude model catalog contains an empty ID")
+			}
+			if strings.HasPrefix(model.ID, "claude-") {
+				if _, exists := canonical[model.ID]; exists {
+					return nil, fmt.Errorf("Claude model catalog contains a duplicate ID")
+				}
+				canonical[model.ID] = model
+			}
+		}
+		if !*page.HasMore {
+			break
+		}
+		if page.LastID == "" || page.LastID == last {
+			return nil, fmt.Errorf("Claude model catalog did not advance the cursor")
+		}
+		last = page.LastID
+	}
+
+	// Use embedded data only to enrich local inference metadata for known IDs.
+	// Membership and alias routing always come from the upstream credential.
+	known := make(map[string]*registry.ModelInfo)
+	for _, model := range registry.GetClaudeModels() {
+		known[model.ID] = model
+	}
+	models := make([]*registry.ModelInfo, 0, len(canonical))
+	add := func(id string, model claudeOfficialModel) {
+		info := &registry.ModelInfo{Object: "model", Type: "claude", OwnedBy: "anthropic"}
+		if base := known[model.ID]; base != nil {
+			*info = *base
+		}
+		info.ID, info.Name, info.DisplayName = id, model.ID, model.DisplayName
+		info.OfficialClaudeModel = model.Wire
+		if !model.CreatedAt.IsZero() {
+			info.Created = model.CreatedAt.Unix()
+		}
+		if model.InputTokens > 0 {
+			info.ContextLength = model.InputTokens
+		}
+		if model.MaxTokens > 0 {
+			info.MaxCompletionTokens = model.MaxTokens
+		}
+		models = append(models, info)
+	}
+	verified := make(map[string]bool)
+	for id, model := range canonical {
+		add(id, model)
+		match := datedClaudeModelID.FindStringSubmatch(id)
+		if len(match) == 0 || verified[match[1]] {
+			continue
+		}
+		alias := match[1]
+		verified[alias] = true
+		if _, exists := canonical[alias]; exists {
+			continue
+		}
+		var target claudeOfficialModel
+		if status, err := fetch("/v1/models/"+url.PathEscape(alias), &target); err != nil {
+			if status != http.StatusNotFound {
+				return nil, err
+			}
+		} else if model, ok := canonical[target.ID]; ok {
+			add(alias, model)
+		}
+	}
+	slices.SortFunc(models, func(a, b *registry.ModelInfo) int { return strings.Compare(a.ID, b.ID) })
+	return models, nil
+}

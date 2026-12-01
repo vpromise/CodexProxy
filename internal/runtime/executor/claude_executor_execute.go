@@ -61,7 +61,11 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, false, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
+	nativeWire := strictMessages && e.cfg != nil && e.cfg.ClaudeCode.NativeAPICompatibility
 	controls := callerClaudeMessageControls(originalPayload, strictMessages)
+	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
+	uncachedSingleTurn := singleUserTurn && countCacheControls(originalPayload) == 0
+	blockCacheSingleTurn := singleUserTurn && !uncachedSingleTurn && !gjson.GetBytes(originalPayload, "cache_control").Exists()
 	confirmedClaudeCode := claudeCodeDetection.Confirmed
 	if nativeAnthropic && !confirmedClaudeCode {
 		if errBeta := validateClaudeMessagesBetas(originalPayload, incomingHeaders); errBeta != nil {
@@ -112,19 +116,21 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	bodyBeforeCloaking := body
 	isProbeOrHelper := helps.IsClaudeProbeOrHelperRequest(bodyBeforeCloaking)
 	var cloaked bool
-	body, cloaked, err = applyCloakingInternal(
-		ctx,
-		e.cfg,
-		auth,
-		body,
-		apiKey,
-		confirmedClaudeCode,
-		cchSigning,
-		false,
-		nativeAnthropic && helps.ClaudeModelChecksThinkingPrefix(req, upstreamModel),
-	)
-	if err != nil {
-		return resp, err
+	if !nativeWire {
+		body, cloaked, err = applyCloakingInternal(
+			ctx,
+			e.cfg,
+			auth,
+			body,
+			apiKey,
+			confirmedClaudeCode,
+			cchSigning,
+			false,
+			nativeAnthropic && (blockCacheSingleTurn || helps.ClaudeModelChecksThinkingPrefix(req, upstreamModel)),
+		)
+		if err != nil {
+			return resp, err
+		}
 	}
 	nativePassthrough := confirmedClaudeCode && !cloaked
 	nativeHelperProfile := claudeCodeDetection.HelperProfile && nativePassthrough
@@ -227,7 +233,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	body = ensureModelMaxTokens(body, baseModel)
 
 	finalModel := gjson.GetBytes(body, "model").String()
-	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, finalModel)
+	usesNativeContract := nativeWire || (nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, finalModel))
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
 		validation.Stream = upstreamStream
@@ -246,7 +252,8 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	// Anthropic validates the whole caller prefix on these models. Preserve
 	// native history and cache policy independently of client fingerprinting.
 	preserveNativePrefix := nativeAnthropic && !cloaked && helps.ClaudeModelChecksThinkingPrefix(req, finalModel)
-	if !preserveNativePrefix {
+	callerOwnedCache := blockCacheSingleTurn && !cloaked
+	if !nativeWire && !uncachedSingleTurn && !preserveNativePrefix && !callerOwnedCache {
 		ownsCacheControl := shouldEnsureCacheControl(body, cloaked, nativePassthrough)
 		body = prepareClaudeCacheControlForUpstream(body, incomingHeaders, ownsCacheControl, fp.ProfileClaudeCodeCLI, isProbeOrHelper)
 	}
@@ -300,6 +307,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		return resp, errReplay
 	}
 	bodyForUpstream = controls.restoreForUpstream(bodyForUpstream)
+	if uncachedSingleTurn && !nativeWire {
+		bodyForUpstream = stripClaudeCacheControls(bodyForUpstream)
+	}
 	cchBilling := ""
 	if cchSigning && !helps.ClaudeThreadContinues(bodyForUpstream) {
 		if !nativeHelperProfile || claudeBodyNeedsBillingFallback(bodyForUpstream) {
@@ -358,7 +368,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		return resp, errThread
 	}
 	if strictMessages {
-		preserveCallerClaudeMessageBetas(httpReq.Header, incomingHeaders)
+		preserveNativeClaudeMessageBetas(httpReq.Header, incomingHeaders, extraBetas)
 	}
 	fastRequest := isAnthropicUpstreamBase(baseURL) && claudeRequestIsFast(httpReq, bodyForUpstream)
 	authID, authLabel, authType, authValue := claudeAuthLogIdentity(auth)
