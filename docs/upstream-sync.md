@@ -91,6 +91,10 @@ GitHub release and ref checks started at 21:55:01 Asia/Shanghai. A second check 
 - The remote Claude native protocol and account model changes are part of the tested base. No prior approved upstream batch was found unpublished. The primary checkout and other feature worktrees were left in place.
 - Prior decisions including K1–K6 and U1–U8 remain recorded at their checkpoints. Config replacement and usage fixtures use the fork-specific solutions identified above.
 
+### Verified publication
+
+Implementation [`5dbbd316`](https://github.com/vpromise/CodexProxy/commit/5dbbd316c004bc86fd106979591f413777fa3986) was pushed normally to `vpromise/CodexProxy/main`. At 23:36:07 Asia/Shanghai, GitHub branch and commit APIs and the Git SSH ref agreed. The implementation tree is `7ce6904b8c9e0f1d06d151f6db1713eb4edc0e37`. GitHub returned zero Actions runs, zero check-runs and zero commit status entries, with an empty pending aggregate. Configured workflows trigger for PRs or tags. This receipt changes only the ledger.
+
 ## Current checkpoint - 2026-11-27
 
 At 05:00:23 Asia/Shanghai, GitHub listed stable [v8.1.5](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.5), [v8.1.6](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.6) and [v8.1.7](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.7). The resolved releases are `13d87daf65d1614570bbb59e6a26898bf8fd6cc4`, `0aaf6d1c3a9eb28979145d13c831637254319c92` and `47f18e4d82bd72f7d2b5ecf5ede93e4837a4625e`. The last equals upstream main. The ancestral range from `38fe929502f19f7cce03c69c19aacddf30f1ef5e` has 69, 3 and 3 commits per release and one merge without separate changes. The verified fork base was `c48fbc5d283f1d9a3d54db0b4ea84530c1987e60`.
