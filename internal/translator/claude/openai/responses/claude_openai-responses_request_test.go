@@ -1958,3 +1958,32 @@ func TestConvertOpenAIResponsesRequestToClaude_LongToolChoiceAndHistory(t *testi
 		t.Fatalf("history tool_use.name = %q, want %q", foundHistoryToolUseName, declaredPricesName)
 	}
 }
+
+func TestResponsesToClaudeKeepsCollidingToolIDsDistinct(t *testing.T) {
+	input := []byte(`{"input":[
+		{"type":"function_call","call_id":"call:a","name":"one","arguments":"{}"},
+		{"type":"function_call","call_id":"call_a","name":"two","arguments":"{}"},
+		{"type":"custom_tool_call","call_id":"call/a","name":"three","input":"x"},
+		{"type":"custom_tool_call_output","call_id":"call/a","output":"third"},
+		{"type":"function_call_output","call_id":"call:a","output":"first"},
+		{"type":"function_call_output","call_id":"call_a","output":"second"}
+	]}`)
+	out := ConvertOpenAIResponsesRequestToClaude("claude-test", input, false)
+	uses := gjson.GetBytes(out, "messages.0.content").Array()
+	results := gjson.GetBytes(out, "messages.1.content").Array()
+	if len(uses) != 3 || len(results) != 3 {
+		t.Fatalf("expected three calls and results: %s", out)
+	}
+	mapped := make(map[string]string)
+	for _, result := range results {
+		mapped[result.Get("tool_use_id").String()] = result.Get("content").String()
+	}
+	if len(mapped) != 3 || uses[1].Get("id").String() != "call_a" {
+		t.Fatalf("colliding IDs: %s", out)
+	}
+	for i, want := range []string{"first", "second", "third"} {
+		if id := uses[i].Get("id").String(); mapped[id] != want {
+			t.Fatalf("result for %q = %q, want %q", id, mapped[id], want)
+		}
+	}
+}

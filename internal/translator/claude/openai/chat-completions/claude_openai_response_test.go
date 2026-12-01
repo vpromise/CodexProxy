@@ -412,14 +412,18 @@ func TestConvertClaudeResponseToOpenAI_StreamToolCallIndexIsZeroBased(t *testing
 		chunks := ConvertClaudeResponseToOpenAI(ctx, "claude-opus-4-6", nil, nil, ev, &param)
 		for _, chunk := range chunks {
 			tc := gjson.GetBytes(chunk, "choices.0.delta.tool_calls.0")
-			if tc.Exists() {
-				streamedCalls = append(streamedCalls, toolCallInfo{
-					Index:     tc.Get("index").Int(),
-					ID:        tc.Get("id").String(),
-					Name:      tc.Get("function.name").String(),
-					Arguments: tc.Get("function.arguments").String(),
-				})
+			if !tc.Exists() {
+				continue
 			}
+			index := tc.Get("index").Int()
+			if id := tc.Get("id").String(); id != "" {
+				streamedCalls = append(streamedCalls, toolCallInfo{Index: index, ID: id, Name: tc.Get("function.name").String()})
+			}
+			if index < 0 || index >= int64(len(streamedCalls)) {
+				t.Fatalf("unexpected tool index in %s", chunk)
+			}
+			streamedCalls[index].Arguments += tc.Get("function.arguments").String()
+
 		}
 	}
 
@@ -669,6 +673,37 @@ func TestConvertClaudeResponseToOpenAI_ReasoningTokensPreserveCacheAndStreamStat
 			if got := gjson.GetBytes(chunks[0], path).Int(); got != want {
 				t.Fatalf("event %d: %s = %d, want %d", i, path, got, want)
 			}
+		}
+	}
+}
+
+func TestClaudeChatStreamsToolArgumentsByIndex(t *testing.T) {
+	var state any
+	for _, tc := range []struct {
+		event            string
+		wantIndex        int
+		wantID, wantArgs string
+	}{
+		{`{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"a","name":"first","input":{}}}`, 0, "a", ""},
+		{`{"type":"content_block_start","index":8,"content_block":{"type":"tool_use","id":"b","name":"second","input":{}}}`, 1, "b", ""},
+		{`{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"a\":"}}`, 0, "", `{"a":`},
+		{`{"type":"content_block_stop","index":8}`, 1, "", "{}"},
+		{`{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"1}"}}`, 0, "", "1}"},
+		{`{"type":"content_block_stop","index":3}`, -1, "", ""},
+	} {
+		chunks := ConvertClaudeResponseToOpenAI(context.Background(), "claude-test", nil, nil, []byte("data: "+tc.event), &state)
+		if tc.wantIndex < 0 {
+			if len(chunks) != 0 {
+				t.Fatalf("unexpected duplicate tool chunk: %s", chunks)
+			}
+			continue
+		}
+		if len(chunks) != 1 {
+			t.Fatalf("event %s produced %d chunks", tc.event, len(chunks))
+		}
+		got := gjson.GetBytes(chunks[0], "choices.0.delta.tool_calls.0")
+		if !got.Exists() || !got.Get("index").Exists() || got.Get("index").Int() != int64(tc.wantIndex) || got.Get("id").String() != tc.wantID || !got.Get("function.arguments").Exists() || got.Get("function.arguments").String() != tc.wantArgs {
+			t.Fatalf("unexpected tool chunk for %s: %s", tc.event, chunks[0])
 		}
 	}
 }

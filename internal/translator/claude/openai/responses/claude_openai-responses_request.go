@@ -276,9 +276,15 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 	}
 
 	lastToolResult := map[string]gjson.Result{}
+	reservedToolIDs := map[string]struct{}{}
 	if input := root.Get("input"); input.Exists() && input.IsArray() {
 		input.ForEach(func(_, item gjson.Result) bool {
 			switch item.Get("type").String() {
+			case "function_call", "custom_tool_call":
+				rawID := item.Get("call_id").String()
+				if rawID != "" && util.SanitizeClaudeToolID(rawID) == rawID {
+					reservedToolIDs[rawID] = struct{}{}
+				}
 			case "function_call_output", "custom_tool_call_output":
 				rawID := item.Get("call_id").String()
 				if rawID != "" {
@@ -289,7 +295,31 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 		})
 	}
 	emittedToolResults := map[string]struct{}{}
-	emittedRawToolUses := map[string]struct{}{}
+	emittedRawToolUses := map[string]string{}
+	usedToolIDs := map[string]struct{}{}
+	nextToolIDSuffix := map[string]int{}
+	allocateToolID := func(rawID string) string {
+		sourceID := rawID
+		if sourceID == "" {
+			sourceID = common.GenerateClaudeToolCallID()
+		}
+		base := util.SanitizeClaudeToolID(sourceID)
+		id := base
+		for {
+			_, used := usedToolIDs[id]
+			_, reserved := reservedToolIDs[id]
+			if !used && (!reserved || id == rawID) {
+				break
+			}
+			nextToolIDSuffix[base]++
+			id = base + "_" + strconv.Itoa(nextToolIDSuffix[base]+1)
+		}
+		usedToolIDs[id] = struct{}{}
+		if rawID != "" {
+			emittedRawToolUses[rawID] = id
+		}
+		return id
+	}
 	if input := root.Get("input"); input.Type == gjson.String && strings.TrimSpace(input.String()) != "" {
 		part := []byte(`{"type":"text","text":""}`)
 		part, _ = sjson.SetBytes(part, "text", input.String())
@@ -451,14 +481,7 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 				// Map to assistant tool_use. Freeform custom input is wrapped in an
 				// object because Claude tool_use input must be a JSON object.
 				rawCallID := item.Get("call_id").String()
-				callID := rawCallID
-				if rawCallID != "" {
-					emittedRawToolUses[rawCallID] = struct{}{}
-				}
-				if callID == "" {
-					callID = common.GenerateClaudeToolCallID()
-				}
-				callID = util.SanitizeClaudeToolID(callID)
+				callID := allocateToolID(rawCallID)
 				name := item.Get("name").String()
 				if namespaceName := strings.TrimSpace(item.Get("namespace").String()); namespaceName != "" {
 					// Rebuild the qualified name emitted by the previous Responses turn.
@@ -501,11 +524,11 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 				output := outputItem.Get("output")
 				// Pair explicit raw IDs only. Standalone delegation context must not
 				// become an orphan result or consume another pending tool call.
-				if _, paired := emittedRawToolUses[rawID]; rawID == "" || !paired {
+				callID, paired := emittedRawToolUses[rawID]
+				if !paired {
 					appendParts("user", convertResponsesStandaloneToolOutputToClaudeText(output)...)
 					return true
 				}
-				callID := util.SanitizeClaudeToolID(rawID)
 				toolResult := []byte(`{"type":"tool_result","tool_use_id":"","content":""}`)
 				toolResult, _ = sjson.SetBytes(toolResult, "tool_use_id", callID)
 				toolResult, cacheControl := applyResponsesToolResultContent(toolResult, output)

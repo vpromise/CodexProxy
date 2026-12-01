@@ -253,7 +253,14 @@ func TestClaudeExplicitFallbackModelExecuteStream(t *testing.T) {
 						final = root
 						text += root.Get("choices.0.delta.content").String()
 						for _, call := range root.Get("choices.0.delta.tool_calls").Array() {
-							toolCalls++
+							if index := call.Get("index"); !index.Exists() || index.Int() != 0 {
+								t.Errorf("unexpected tool call index in %s", call.Raw)
+							}
+							if call.Get("id").String() != "" {
+								toolCalls++
+							} else if toolCalls != 1 {
+								t.Errorf("tool arguments arrived without a preceding call: %s", call.Raw)
+							}
 							toolArgs += call.Get("function.arguments").String()
 						}
 					} else {
