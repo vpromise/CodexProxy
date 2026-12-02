@@ -1,9 +1,11 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
@@ -400,4 +402,42 @@ func (f fileStoreMultiAuthParserFunc) ParseAuth(context.Context, pluginapi.AuthP
 
 func (f fileStoreMultiAuthParserFunc) ParseAuths(ctx context.Context, req pluginapi.AuthParseRequest) ([]*cliproxyauth.Auth, bool, error) {
 	return f(ctx, req)
+}
+
+func TestFileStoreReloadedClaudeWritesAtomically(t *testing.T) {
+	dir := t.TempDir()
+	store := NewFileTokenStore()
+	store.SetBaseDir(dir)
+	auth := &cliproxyauth.Auth{ID: "claude.json", Metadata: map[string]any{"type": "claude", "access_token": "old"}}
+	path, err := store.Save(t.Context(), auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFile, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth.Metadata["access_token"] = "new"
+	if _, err = store.Save(t.Context(), auth); err != nil {
+		t.Fatal(err)
+	}
+	newFile, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && (os.SameFile(oldFile, newFile) || newFile.Mode().Perm() != 0o600) {
+		t.Fatal("credential did not receive a new private inode")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !bytes.Contains(data, []byte(`"access_token":"new"`)) {
+		t.Fatalf("missing replacement, err=%v", err)
+	}
+	auth.Metadata["unsupported"] = make(chan struct{})
+	if _, err = store.Save(t.Context(), auth); err == nil {
+		t.Fatal("invalid metadata saved")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(data, after) {
+		t.Fatal("failed save damaged the previous credential")
+	}
 }

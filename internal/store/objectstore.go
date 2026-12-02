@@ -187,6 +187,10 @@ func (s *ObjectTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (s
 	}
 
 	switch {
+	case auth.UsesClaudeCredentialFile():
+		if _, err = auth.SaveClaudeCredentialFile(path, false); err != nil {
+			return "", err
+		}
 	case auth.Storage != nil:
 		if auth.Metadata == nil {
 			auth.Metadata = make(map[string]any)

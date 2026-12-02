@@ -119,6 +119,9 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	var errSave error
 	var unchangedCodexFile bool
 	switch {
+	case auth.UsesClaudeCredentialFile():
+		requireExisting := cliproxyauth.IsRefreshPersistence(ctx) && auth.Attributes[cliproxyauth.AttributeSourceBackend] == cliproxyauth.AuthSourceFile
+		replaced, errSave = auth.SaveClaudeCredentialFile(path, requireExisting)
 	case auth.Storage != nil:
 		if auth.Metadata == nil {
 			auth.Metadata = make(map[string]any)
@@ -191,10 +194,10 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	if errSave != nil {
 		logger := log.WithField("auth_id", auth.ID)
 		if !replaced {
-			logger.Warn("local Codex credential save failed before replacement")
-			return "", fmt.Errorf("auth filestore: save Codex credentials: %w", errSave)
+			logger.Warn("local credential save failed before replacement")
+			return "", fmt.Errorf("auth filestore: save credentials: %w", errSave)
 		}
-		logger.Warn("local Codex credential file replaced but durability is unconfirmed")
+		logger.Warn("local credential file contains the requested data but durability is unconfirmed")
 	}
 	if !replaced {
 		if err = fileperm.RestrictPrivateFile(path); err != nil {
