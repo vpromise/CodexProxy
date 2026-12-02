@@ -892,7 +892,9 @@ func (e *CodexWebsocketsExecutor) invalidateUpstreamConnWithNotify(sess *codexWe
 			log.Errorf("codex websockets executor: close websocket error: %v", errClose)
 		}
 	}
-	if lifecycle != nil {
+	if retiring, ok := lifecycle.(interface{ EndAfterAttempts(string) }); ok {
+		retiring.EndAfterAttempts(reason)
+	} else if lifecycle != nil {
 		lifecycle.End(reason)
 	}
 }

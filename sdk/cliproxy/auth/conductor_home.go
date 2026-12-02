@@ -602,10 +602,6 @@ func (m *Manager) endHomeSelectionBeforeRedispatch(ctx context.Context, selectio
 	if selection == nil {
 		return nil
 	}
-	ticket := selection.EndWithRelease(reason)
-	if ticket == nil {
-		return nil
-	}
 
 	bound := internalconfig.CredentialConcurrencyConfig{}.WithDefaults().CPACancelBound
 	if m != nil {
@@ -619,6 +615,18 @@ func (m *Manager) endHomeSelectionBeforeRedispatch(ctx context.Context, selectio
 	}
 	waitCtx, cancelWait := context.WithTimeout(waitCtx, bound)
 	defer cancelWait()
+	// A second turn must not truncate the first turn's pending terminal frame.
+	if selection.retired.Load() && selection.released != nil {
+		select {
+		case <-selection.released:
+		case <-waitCtx.Done():
+			return &Error{Code: "home_unavailable", Message: "Home stream release pending: " + waitCtx.Err().Error(), Retryable: true, HTTPStatus: http.StatusServiceUnavailable}
+		}
+	}
+	ticket := selection.EndWithRelease(reason)
+	if ticket == nil {
+		return nil
+	}
 	if errWait := ticket.Wait(waitCtx); errWait != nil {
 		return &Error{Code: "home_unavailable", Message: "Home did not acknowledge credential release: " + errWait.Error(), Retryable: true, HTTPStatus: http.StatusServiceUnavailable}
 	}

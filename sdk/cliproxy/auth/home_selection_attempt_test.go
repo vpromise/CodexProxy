@@ -105,3 +105,82 @@ func TestHomeDispatchSelectionAttemptReleaseRacesDrainExactlyOnce(t *testing.T) 
 		t.Fatalf("Drain() error = %v", errDrain)
 	}
 }
+
+func TestHomeRetiredSelectionDeliversAndStillDrains(t *testing.T) {
+	for _, drain := range []bool{false, true} {
+		registry := executionregistry.New()
+		pending, err := registry.BeginDispatch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope, err := registry.Install(pending, executionregistry.ScopeSpec{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := newHomeDispatchSelection(&Auth{ID: "fixture"}, nil, "home", scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, release, err := s.AttemptContext(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Retain()
+		s.EndAfterAttempts("terminal_failure")
+		if s.Active() || s.Retained() || ctx.Err() != nil {
+			t.Fatal("retirement interrupted the active attempt or allowed reuse")
+		}
+		if _, _, err = s.AttemptContext(context.Background()); err == nil {
+			t.Fatal("retired selection admitted another attempt")
+		}
+		manager := NewManager(nil, nil, nil)
+		next, stopNext := context.WithCancel(context.Background())
+		stopNext()
+		if err = manager.endHomeSelectionBeforeRedispatch(next, s, "target_changed"); err == nil || ctx.Err() != nil {
+			t.Fatalf("overlapping turn canceled a retiring attempt: %v, attempt: %v", err, ctx.Err())
+		}
+		if drain {
+			deadline, cancel := context.WithTimeout(context.Background(), time.Second)
+			drained := make(chan error, 1)
+			go func() { drained <- registry.Drain(deadline) }()
+			select {
+			case <-ctx.Done():
+			case <-deadline.Done():
+				cancel()
+				t.Fatal("drain did not cancel the active attempt")
+			}
+			release()
+			err = <-drained
+			cancel()
+			if err != nil {
+				t.Fatalf("drain: %v", err)
+			}
+		}
+		release()
+		select {
+		case <-s.released:
+		default:
+			t.Fatal("scope was not released")
+		}
+	}
+}
+
+func TestAttemptRetirementDuringDrainStillReleases(t *testing.T) {
+	attempts := &attemptCancels{}
+	release, err := attempts.Add(func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = attempts.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var finished bool
+	attempts.retire(func() { finished = true })
+	if finished {
+		t.Fatal("scope released before attempt finished")
+	}
+	release()
+	if !finished {
+		t.Fatal("retirement lost after concurrent drain")
+	}
+}
