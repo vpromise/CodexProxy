@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ type attemptCancels struct {
 	closed  bool
 	next    uint64
 	cancels map[uint64]*attemptCancel
+	onIdle  func()
 }
 
 func (a *attemptCancels) Add(cancel context.CancelFunc) (func(), error) {
@@ -43,7 +45,7 @@ func (a *attemptCancels) Add(cancel context.CancelFunc) (func(), error) {
 	}
 
 	a.mu.Lock()
-	if a.closed {
+	if a.closed || a.onIdle != nil {
 		a.mu.Unlock()
 		cancel()
 		return func() {}, executionregistry.ErrRegistryNotAccepting
@@ -62,10 +64,31 @@ func (a *attemptCancels) Add(cancel context.CancelFunc) (func(), error) {
 		once.Do(func() {
 			a.mu.Lock()
 			delete(a.cancels, token)
+			onIdle := a.onIdle
+			idle := len(a.cancels) == 0
 			a.mu.Unlock()
 			attempt.Cancel()
+			if idle && onIdle != nil {
+				onIdle()
+			}
 		})
 	}, nil
+}
+
+// retire rejects new attempts and finishes release after the last active
+// consumer has delivered its result. Close can still cancel all attempts.
+func (a *attemptCancels) retire(onIdle func()) {
+	a.mu.Lock()
+	if a.onIdle != nil {
+		a.mu.Unlock()
+		return
+	}
+	a.onIdle = onIdle
+	idle := len(a.cancels) == 0
+	a.mu.Unlock()
+	if idle {
+		onIdle()
+	}
 }
 
 func (a *attemptCancels) Close() error {
@@ -79,8 +102,7 @@ func (a *attemptCancels) Close() error {
 		return nil
 	}
 	a.closed = true
-	cancels := a.cancels
-	a.cancels = nil
+	cancels := maps.Clone(a.cancels)
 	a.mu.Unlock()
 
 	for _, cancel := range cancels {
@@ -150,8 +172,10 @@ type HomeDispatchSelection struct {
 	attemptCancels   *attemptCancels
 	once             sync.Once
 	retained         atomic.Bool
+	retired          atomic.Bool
 	runtimeAuthBound atomic.Bool
 	ended            atomic.Bool
+	released         chan struct{}
 }
 
 func newHomeDispatchSelection(auth *Auth, executor ProviderExecutor, provider string, scope *executionregistry.Scope) (*HomeDispatchSelection, error) {
@@ -179,6 +203,7 @@ func newHomeDispatchSelection(auth *Auth, executor ProviderExecutor, provider st
 		scope:          scope,
 		resources:      resources,
 		attemptCancels: attemptCancels,
+		released:       make(chan struct{}),
 	}, nil
 }
 
@@ -189,6 +214,12 @@ func (s *HomeDispatchSelection) Bind(closeFn func() error) error {
 			_ = closeFn()
 		}
 		return fmt.Errorf("Home dispatch selection has no execution resources")
+	}
+	if s.retired.Load() {
+		if closeFn != nil {
+			_ = closeFn()
+		}
+		return executionregistry.ErrRegistryNotAccepting
 	}
 	return s.resources.Add(closeFn)
 }
@@ -213,7 +244,7 @@ func (s *HomeDispatchSelection) AttemptContext(ctx context.Context) (context.Con
 
 // Retain transfers selection ownership from a request to an execution session.
 func (s *HomeDispatchSelection) Retain() {
-	if s == nil || s.ended.Load() {
+	if !s.Active() {
 		return
 	}
 	s.retained.Store(true)
@@ -221,12 +252,26 @@ func (s *HomeDispatchSelection) Retain() {
 
 // Retained reports whether an executor transferred this selection to a session.
 func (s *HomeDispatchSelection) Retained() bool {
-	return s != nil && s.retained.Load() && !s.ended.Load()
+	return s != nil && s.retained.Load() && s.Active()
 }
 
 // Active reports whether the selection has not ended.
 func (s *HomeDispatchSelection) Active() bool {
-	return s != nil && !s.ended.Load()
+	return s != nil && !s.retired.Load() && !s.ended.Load()
+}
+
+// EndAfterAttempts retires a closed upstream connection immediately while
+// allowing the in-flight stream to deliver its terminal result. An explicit
+// End or registry drain still cancels running attempts.
+func (s *HomeDispatchSelection) EndAfterAttempts(reason string) {
+	if s == nil || !s.retired.CompareAndSwap(false, true) {
+		return
+	}
+	if s.attemptCancels == nil {
+		s.End(reason)
+		return
+	}
+	s.attemptCancels.retire(func() { s.End(reason) })
 }
 
 // End closes all bound resources and releases the Home execution scope once.
@@ -244,6 +289,9 @@ func (s *HomeDispatchSelection) EndWithRelease(reason string) *executionregistry
 		s.ended.Store(true)
 		if s.scope != nil {
 			ticket = s.scope.EndWithRelease(strings.TrimSpace(reason))
+		}
+		if s.released != nil {
+			close(s.released)
 		}
 	})
 	if ticket != nil || s.scope == nil {

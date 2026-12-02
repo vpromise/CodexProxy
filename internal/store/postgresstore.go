@@ -238,6 +238,10 @@ func (s *PostgresStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (stri
 	}
 
 	switch {
+	case auth.UsesClaudeCredentialFile():
+		if _, err = auth.SaveClaudeCredentialFile(path, false); err != nil {
+			return "", err
+		}
 	case auth.Storage != nil:
 		if auth.Metadata == nil {
 			auth.Metadata = make(map[string]any)

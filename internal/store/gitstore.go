@@ -404,6 +404,10 @@ func (s *GitTokenStore) Save(_ context.Context, auth *cliproxyauth.Auth) (string
 	}
 
 	switch {
+	case auth.UsesClaudeCredentialFile():
+		if _, err = auth.SaveClaudeCredentialFile(path, false); err != nil {
+			return "", err
+		}
 	case auth.Storage != nil:
 		if auth.Metadata == nil {
 			auth.Metadata = make(map[string]any)

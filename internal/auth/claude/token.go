@@ -6,11 +6,9 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/fileperm"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/misc"
-	log "github.com/sirupsen/logrus"
 )
 
 // ClaudeTokenStorage stores OAuth2 token information for Anthropic Claude API authentication.
@@ -71,34 +69,27 @@ func (ts *ClaudeTokenStorage) SetMetadata(meta map[string]any) {
 // Returns:
 //   - error: An error if the operation fails, nil otherwise
 func (ts *ClaudeTokenStorage) SaveTokenToFile(authFilePath string) error {
+	_, err := ts.SaveCredentialFile(authFilePath, false)
+	return err
+}
+
+// SaveCredentialFile reports whether the destination was replaced even when a
+// subsequent directory sync fails. A refresh may require an existing source.
+func (ts *ClaudeTokenStorage) SaveCredentialFile(authFilePath string, requireExisting bool) (bool, error) {
 	misc.LogSavingCredentials(authFilePath)
 	ts.Type = "claude"
-
-	// Create directory structure if it doesn't exist
-	if err := fileperm.EnsurePrivateParent(authFilePath); err != nil {
-		return fmt.Errorf("failed to create directory: %v", err)
-	}
-
-	// Merge metadata using helper
-	data, errMerge := misc.MergeMetadata(ts, ts.Metadata)
-	if errMerge != nil {
-		return fmt.Errorf("failed to merge metadata: %w", errMerge)
-	}
-
-	// Create the token file
-	f, err := fileperm.OpenPrivateFile(authFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
+	data, err := misc.MergeMetadata(ts, ts.Metadata)
 	if err != nil {
-		return fmt.Errorf("failed to create token file: %w", err)
+		return false, fmt.Errorf("merge Claude token metadata: %w", err)
 	}
-	defer func() {
-		if errClose := f.Close(); errClose != nil {
-			log.Errorf("claude token storage: close token file error: %v", errClose)
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return false, fmt.Errorf("encode Claude credentials: %w", err)
+	}
+	if !requireExisting {
+		if err = fileperm.EnsurePrivateParent(authFilePath); err != nil {
+			return false, err
 		}
-	}()
-
-	// Encode and write the token data as JSON
-	if err = json.NewEncoder(f).Encode(data); err != nil {
-		return fmt.Errorf("failed to write token to file: %w", err)
 	}
-	return nil
+	return fileperm.WritePrivateFileAtomic(authFilePath, append(raw, '\n'), requireExisting)
 }
