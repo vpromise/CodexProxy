@@ -28,6 +28,10 @@ func (m *Manager) ApplyModelRegistration(snapshot *Auth, apply func()) bool {
 		!reflect.DeepEqual(current.Attributes, snapshot.Attributes)) {
 		return false
 	}
+	if current != nil && snapshot.Provider == "claude" && snapshot.AuthKind() == AuthKindOAuth &&
+		(current.CredentialVersion != snapshot.CredentialVersion || AccountIdentity(current) != AccountIdentity(snapshot) || current.ProxyURL != snapshot.ProxyURL) {
+		return false
+	}
 	apply()
 	return true
 }

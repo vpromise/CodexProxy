@@ -15,6 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	log "github.com/sirupsen/logrus"
 )
 
 var datedClaudeModelID = regexp.MustCompile(`^(claude-[a-z0-9.-]+)-[0-9]{8}$`)
@@ -54,8 +55,6 @@ func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxy
 		return nil, fmt.Errorf("official Claude model catalog requires a native OAuth credential")
 	}
 	key, _ := claudeCreds(auth)
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
 	client := *helps.NewUtlsHTTPClient(ctx, e.cfg, auth, 0)
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 
@@ -71,7 +70,11 @@ func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxy
 		if err != nil {
 			return 0, err
 		}
-		defer resp.Body.Close()
+		defer func() {
+			if errClose := resp.Body.Close(); errClose != nil {
+				log.WithError(errClose).Warn("failed to close Claude model catalog response")
+			}
+		}()
 		if resp.StatusCode != http.StatusOK {
 			return resp.StatusCode, fmt.Errorf("Claude model catalog returned HTTP %d", resp.StatusCode)
 		}

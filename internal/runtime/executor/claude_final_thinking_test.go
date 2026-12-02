@@ -3,7 +3,10 @@ package executor
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -486,5 +489,113 @@ func assertFinalThinkingRequestError(t *testing.T, err error, dispatched bool) {
 	}
 	if dispatched {
 		t.Fatal("invalid final thinking request reached the upstream transport")
+	}
+}
+
+func TestClaudeNativeValidationInputsReachUpstream(t *testing.T) {
+	const ordinary = `{"model":"claude-sonnet-4-6","max_tokens":2048,"messages":[{"role":"user","content":"hello"}]}`
+	const history = `[{"role":"user","content":"hello"},{"role":"assistant","content":[{"type":"thinking","thinking":"prior"},{"type":"text","text":"answer"}]},{"role":"user","content":"continue"}]`
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{
+		"api_key": "fixture-claude-native", "cloak_mode": "always", "cloak_strict_mode": "true",
+	}}
+	executor := NewClaudeExecutor(cfg)
+	for _, path := range []string{"execute", "stream", "count"} {
+		for _, name := range []string{"ordinary", "explicit cache", "default display", "summarized display", "haiku default display", "haiku summarized display", "unknown beta", "missing max_tokens", "zero budget", "invalid signature", "empty signature", "missing signature"} {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				payload, _ := sjson.SetBytes([]byte(ordinary), "system", "caller-owned instructions")
+				headers := make(http.Header)
+				switch name {
+				case "ordinary":
+					payload, _ = sjson.SetBytes(payload, "messages.0.content", strings.Repeat("one-off request ", 8192))
+				case "explicit cache":
+					payload, _ = sjson.SetRawBytes(payload, "cache_control", []byte(`{"type":"ephemeral","ttl":"1h"}`))
+				case "default display", "summarized display", "haiku default display", "haiku summarized display":
+					if strings.HasPrefix(name, "haiku") {
+						payload, _ = sjson.SetBytes(payload, "model", "claude-haiku-4-5-20251001")
+					}
+					payload, _ = sjson.SetRawBytes(payload, "thinking", []byte(`{"type":"enabled","budget_tokens":1024}`))
+					if strings.HasSuffix(name, "summarized display") {
+						payload, _ = sjson.SetBytes(payload, "thinking.display", "summarized")
+					}
+				case "unknown beta":
+					headers.Set("Anthropic-Beta", "fixture-not-a-beta")
+				case "missing max_tokens":
+					payload, _ = sjson.DeleteBytes(payload, "max_tokens")
+				case "zero budget":
+					payload, _ = sjson.SetRawBytes(payload, "thinking", []byte(`{"type":"enabled","budget_tokens":0}`))
+				case "invalid signature", "empty signature", "missing signature":
+					payload, _ = sjson.SetRawBytes(payload, "messages", []byte(history))
+					if name != "missing signature" {
+						value := ""
+						if name == "invalid signature" {
+							value = "invalid"
+						}
+						payload, _ = sjson.SetBytes(payload, "messages.1.content.0.signature", value)
+					}
+				}
+
+				upstream := &midSystemUpstream{}
+				err := runFinalThinkingExecutor(path, executor, upstream.context(t, headers), auth, cliproxyexecutor.Request{Model: gjson.GetBytes(payload, "model").String(), Payload: payload})
+				if err != nil || !upstream.called {
+					t.Fatalf("dispatch: called=%t err=%v", upstream.called, err)
+				}
+				if name == "unknown beta" && !strings.Contains(strings.Join(helps.HeaderValuesCaseInsensitive(upstream.headers, "Anthropic-Beta"), ","), "fixture-not-a-beta") {
+					t.Error("caller beta missing from request")
+				}
+				if strings.Contains(strings.Join(helps.HeaderValuesCaseInsensitive(upstream.headers, "Anthropic-Beta"), ","), claudeRedactThinkingBeta) {
+					t.Error("sent unrequested thinking redaction")
+				}
+				for _, field := range []string{"system", "thinking", "cache_control", "messages.1.content.0"} {
+					before, after := gjson.GetBytes(payload, field), gjson.GetBytes(upstream.body, field)
+					if before.Exists() && before.Raw != after.Raw {
+						t.Errorf("upstream %s = %s, want %s", field, after.Raw, before.Raw)
+					}
+				}
+				if name == "missing max_tokens" && gjson.GetBytes(upstream.body, "max_tokens").Exists() {
+					t.Error("inserted max_tokens")
+				}
+				if name == "ordinary" && (countCacheControls(upstream.body) != 0 || gjson.GetBytes(upstream.body, "cache_control").Exists()) {
+					t.Error("added unsolicited cache breakpoint")
+				}
+			})
+		}
+	}
+}
+
+func TestClaudeNativeValidationPreservesUpstreamResponse(t *testing.T) {
+	const response = `{ "type": "error", "error": {"type":"invalid_request_error","message":"fixture changes independently of the proxy"}, "request_id": "req_fixture_response" }`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Request-Id", "req_fixture_response")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, response)
+	}))
+	defer server.Close()
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+		local := req.Clone(req.Context())
+		local.URL.Scheme, local.URL.Host = target.Scheme, target.Host
+		return server.Client().Transport.RoundTrip(local)
+	})
+	ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	exec := NewClaudeExecutor(cfg)
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fixture-native-key"}}
+	const model = "claude-sonnet-4-6"
+	for _, path := range []string{"execute", "stream", "count"} {
+		t.Run(path, func(t *testing.T) {
+			req := cliproxyexecutor.Request{Model: model, Payload: []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hello"}],"thinking":{"type":"enabled","budget_tokens":0}}`)}
+			err := runFinalThinkingExecutor(path, exec, ctx, auth, req)
+			var rejection *cliproxyexecutor.RequestTerminatedError
+			if !errors.As(err, &rejection) || rejection.StatusCode() != 400 || string(rejection.ResponseBody()) != response || rejection.ResponseHeaders().Get("Request-Id") != "req_fixture_response" {
+				t.Fatalf("upstream validation response changed: %v", err)
+			}
+		})
 	}
 }

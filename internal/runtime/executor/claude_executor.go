@@ -28,14 +28,27 @@ import (
 // ClaudeExecutor handles Anthropic Claude over the messages API.
 // If api_key is unavailable on auth, it falls back to legacy via ClientAdapter.
 type ClaudeExecutor struct {
-	cfg                     *config.Config
-	threadBetas             *helps.ClaudeThreadBetaStore
-	threadAliases           *helps.ClaudeThreadAliasStore
-	responsesReplay         *claudereplay.Store
-	requestLogProvider      string
-	upstreamModelNormalizer func(string) string
-	oauthProfileFetcher     claudeOAuthProfileFetcher
-	accountProfileCache     claudeAccountProfileCache
+	cfg                       *config.Config
+	threadBetas               *helps.ClaudeThreadBetaStore
+	threadAliases             *helps.ClaudeThreadAliasStore
+	responsesReplay           *claudereplay.Store
+	requestLogProvider        string
+	upstreamModelNormalizer   func(string) string
+	oauthProfileFetcher       claudeOAuthProfileFetcher
+	accountProfileCache       claudeAccountProfileCache
+	nativeCompatibilityNotice sync.Once
+}
+
+// useNativeMessages reports the active protocol policy once per executor configuration.
+// Credential files can also supply cloaking options outside the YAML configuration.
+func (e *ClaudeExecutor) useNativeMessages(firstPartyMessages bool) bool {
+	if !firstPartyMessages || e.cfg == nil || !e.cfg.ClaudeCode.NativeAPICompatibility {
+		return false
+	}
+	e.nativeCompatibilityNotice.Do(func() {
+		log.Info("claude-code.native-api-compatibility is active for native Messages and count_tokens. Legacy credential cloaking options, including always and strict-mode, do not apply to these requests")
+	})
+	return true
 }
 
 type claudeOAuthCancellationError struct {

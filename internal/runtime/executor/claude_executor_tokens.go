@@ -141,12 +141,14 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, true, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
-	nativeWire := nativeAnthropic && !helps.APIKeyModelIsCompat(req) && e.cfg != nil && e.cfg.ClaudeCode.NativeAPICompatibility
+	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
+	nativeWire := e.useNativeMessages(strictMessages)
+	controls := callerClaudeMessageControls(originalPayload, nativeWire)
 	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, upstreamModel)
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
 		validation.CountTokens = true
-		if err := helps.ValidateNativeClaudeRequest(originalPayload, req, upstreamModel, validation); err != nil {
+		if err := helps.ValidateNativeClaudeRequest(controls.forLocalValidation(originalPayload), req, upstreamModel, validation); err != nil {
 			return cliproxyexecutor.Response{}, err
 		}
 	}
@@ -166,7 +168,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		return cliproxyexecutor.Response{}, errThread
 	}
 	nativeThinkingWire := bytes.Clone(body)
-	body, errThinking := applyClaudeRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
+	body, errThinking := applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
 	if errThinking != nil {
 		return cliproxyexecutor.Response{}, errThinking
 	}
@@ -213,7 +215,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		body, _ = prepareClaudeOAuthToolNamesForUpstream(body, mcpAliases)
 	}
 	body = helps.NormalizeClaudeAdvisorToolModels(body)
-	body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, preserveNativePrefix || helps.APIKeyModelIsCompat(req))
+	body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, nativeWire || preserveNativePrefix || helps.APIKeyModelIsCompat(req))
 	// Two different reasons converge on the same deletions, and they must stay
 	// separable.
 	//
@@ -244,10 +246,11 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		return cliproxyexecutor.Response{}, errMidSystem
 	}
 	if directAnthropic {
-		if errThinking := helps.ValidateFinalClaudeThinking(body, req); errThinking != nil {
+		if errThinking := helps.ValidateFinalClaudeThinking(controls.forLocalValidation(body), req); errThinking != nil {
 			return cliproxyexecutor.Response{}, errThinking
 		}
 	}
+	body = controls.restoreForUpstream(body)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return cliproxyexecutor.Response{}, err
@@ -325,6 +328,11 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		helps.AppendAPIResponseChunk(ctx, e.cfg, b)
 		if errClose := errBody.Close(); errClose != nil {
 			log.Errorf("response body close error: %v", errClose)
+		}
+		if nativeWire {
+			if rejection := claudeMessagesValidationRejection(resp, b, nativeWire); rejection != nil {
+				return cliproxyexecutor.Response{}, rejection
+			}
 		}
 		return cliproxyexecutor.Response{}, classifyClaudeUpstreamError(resp.StatusCode, resp.Header, b)
 	}

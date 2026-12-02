@@ -74,12 +74,15 @@ transient-error-cooldown-seconds: 0
 routing:
   # Supported values: round-robin, weighted-round-robin, fill-first.
   strategy: "round-robin"
+  # Enable to reuse an available account across calls, including Messages without a session ID.
   session-affinity: false
   session-affinity-ttl: "1h"
 
 # Claude behavior. Default auto cloaking applies only to non-Claude-Code clients.
 disable-claude-cloak-mode: false
 claude-code:
+  # On first-party native Messages and count_tokens, preserve caller prompts.
+  # Credential cloak settings (including always and strict-mode) have no effect on those requests.
   native-api-compatibility: false
   official-model-discovery: false
   # Prefer verified short IDs when listing models from the official native catalog.

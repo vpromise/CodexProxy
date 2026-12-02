@@ -61,7 +61,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, false, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
-	nativeWire := strictMessages && e.cfg != nil && e.cfg.ClaudeCode.NativeAPICompatibility
+	nativeWire := e.useNativeMessages(strictMessages)
 	controls := callerClaudeMessageControls(originalPayload, strictMessages)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	uncachedSingleTurn := singleUserTurn && countCacheControls(originalPayload) == 0
@@ -439,7 +439,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			log.Errorf("response body close error: %v", errClose)
 		}
 		if strictMessages {
-			if rejection := claudeMessagesValidationRejection(httpResp, b); rejection != nil {
+			if rejection := claudeMessagesValidationRejection(httpResp, b, nativeWire && !fastRequest); rejection != nil {
 				return resp, rejection
 			}
 		}

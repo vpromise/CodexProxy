@@ -196,25 +196,28 @@ func preserveNativeClaudeMessageBetas(outgoing, incoming http.Header, extraBetas
 	}
 }
 
-// Preserve Anthropic's original message, field path and request ID for these
-// four validation failures. These errors belong to the request, so they do not
-// need to be retried on a different credential.
-func claudeMessagesValidationRejection(resp *http.Response, body []byte) error {
+// A native client receives the provider's invalid_request_error verbatim. In
+// legacy mode keep the existing request-scoped handling for the four measured
+// failures. Other legacy errors retain their retry and credential policies.
+func claudeMessagesValidationRejection(resp *http.Response, body []byte, native bool) error {
 	if resp.StatusCode != http.StatusBadRequest ||
 		gjson.GetBytes(body, "type").String() != "error" ||
-		gjson.GetBytes(body, "error.type").String() != "invalid_request_error" {
+		gjson.GetBytes(body, "error.type").String() != "invalid_request_error" ||
+		claudeErrorIsCredentialScoped(resp.StatusCode, body) {
 		return nil
 	}
-	message := gjson.GetBytes(body, "error.message").String()
-	switch {
-	case strings.HasPrefix(message, "Unexpected value(s)") && strings.Contains(message, "`anthropic-beta`"):
-	case message == "max_tokens: Field required":
-	case strings.HasPrefix(message, "thinking.enabled.budget_tokens:"):
-	case strings.HasPrefix(message, "messages.") &&
-		(strings.Contains(message, "Invalid `signature` in `thinking` block") ||
-			strings.HasSuffix(message, ".thinking.signature: Field required")):
-	default:
-		return nil
+	if !native {
+		message := gjson.GetBytes(body, "error.message").String()
+		switch {
+		case strings.HasPrefix(message, "Unexpected value(s)") && strings.Contains(message, "`anthropic-beta`"):
+		case message == "max_tokens: Field required":
+		case strings.HasPrefix(message, "thinking.enabled.budget_tokens:"):
+		case strings.HasPrefix(message, "messages.") &&
+			(strings.Contains(message, "Invalid `signature` in `thinking` block") ||
+				strings.HasSuffix(message, ".thinking.signature: Field required")):
+		default:
+			return nil
+		}
 	}
 	headers := make(http.Header)
 	headers.Set("Content-Type", "application/json")
