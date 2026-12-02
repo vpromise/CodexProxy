@@ -1,18 +1,44 @@
 package helps
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+// ValidateNativeClaudePrompt checks the result of local payload rules, including
+// escaped paths and duplicate members. Rejecting a conflict also preserves any
+// redaction policy that would otherwise be bypassed by restoring the input.
+func ValidateNativeClaudePrompt(native bool, before, after []byte) error {
+	if !native || bytes.Equal(before, after) {
+		return nil
+	}
+	type member struct{ name, raw string }
+	members := func(body []byte) (fields []member) {
+		gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
+			if strings.EqualFold(key.Str, "system") || strings.EqualFold(key.Str, "messages") {
+				fields = append(fields, member{key.Str, value.Raw})
+			}
+			return true
+		})
+		return fields
+	}
+	if !slices.Equal(members(before), members(after)) {
+		return cliproxyauth.NewRequestScopedError("proxy payload rule conflicts with native Claude prompt preservation", http.StatusInternalServerError)
+	}
+	return nil
+}
 
 // ApplyPayloadConfigWithRoot behaves like applyPayloadConfig but treats all parameter
 // paths as relative to the provided root path and restricts matches to the given

@@ -83,7 +83,9 @@ disable-claude-cloak-mode: false
 claude-code:
   # On first-party native Messages and count_tokens, preserve caller prompts.
   # Credential cloak settings (including always and strict-mode) have no effect on those requests.
-  native-api-compatibility: false
+  # Payload rules targeting system or messages on these requests stop dispatch.
+  # Omitting this setting retains the legacy default.
+  native-api-compatibility: true
   official-model-discovery: false
   # Prefer verified short IDs when listing models from the official native catalog.
   prefer-short-model-ids: false
