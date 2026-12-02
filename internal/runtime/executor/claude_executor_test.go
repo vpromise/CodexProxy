@@ -2750,6 +2750,51 @@ func TestClaudeExecutor_CountTokensCountsLocallyWithoutUpstreamRequest(t *testin
 
 }
 
+func TestClaudeExecutor_CountTokensCustomBaseSystemTurn(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected upstream token count at %s", r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	executor := NewClaudeExecutor(&config.Config{})
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fixture", "base_url": server.URL}}
+	count := func(turn string) (int64, error) {
+		payload := []byte(`{"messages":[{"role":"user","content":"one"},` + turn + `{"role":"assistant","content":"two"}]}`)
+		response, err := executor.CountTokens(t.Context(), auth, cliproxyexecutor.Request{
+			Model: "claude-sonnet-4-5", Payload: payload,
+		}, cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude})
+		return gjson.GetBytes(response.Payload, "input_tokens").Int(), err
+	}
+	baseCount, err := count("")
+	if err != nil || baseCount <= 0 {
+		t.Fatalf("baseline count = %d, error = %v", baseCount, err)
+	}
+	for _, tc := range []struct {
+		name, turn string
+		wantError  bool
+	}{
+		{"text", `{"role":"system","content":"instructions to count"},`, false},
+		{"blocks", `{"role":"system","content":[{"type":"text","text":"instructions to count"}]},`, false},
+		{"unknown role", `{"role":"tool","content":"hello"},`, true},
+		{"invalid content", `{"role":"system","content":42},`, true},
+		{"untyped block", `{"role":"system","content":[{"text":"hello"}]},`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, errCount := count(tc.turn)
+			if tc.wantError {
+				assertStatusErr(t, errCount, http.StatusBadRequest)
+				if scoped, ok := errCount.(cliproxyexecutor.RequestScopedError); !ok || !scoped.IsRequestScoped() {
+					t.Fatalf("expected a request-scoped error, got %v", errCount)
+				}
+				return
+			}
+			if errCount != nil || got <= baseCount {
+				t.Fatalf("count = %d, baseline = %d, error = %v", got, baseCount, errCount)
+			}
+		})
+	}
+}
+
 func TestClaudeExecutor_CountTokensRejectsInvalidRequests(t *testing.T) {
 	testCases := []struct {
 		name    string

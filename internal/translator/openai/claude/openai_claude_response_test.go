@@ -104,6 +104,27 @@ func lastStopReason(events []sseEvent) string {
 
 const streamReq = `{"stream":true}`
 
+func TestStreaming_IntermediateUsageBeforeToolCall(t *testing.T) {
+	events := runStream(t, streamReq,
+		`{"id":"c1","choices":[{"delta":{"role":"assistant","content":"hello"}}]}`,
+		`{"id":"c1","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":1}}`,
+		`{"id":"c1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+		`{"id":"c1","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":6}}}`,
+	)
+	if starts := toolUseStarts(events); len(starts) != 1 || gjson.Get(starts[0].Payload, "content_block.id").String() != "call_1" {
+		t.Fatalf("tool starts = %+v", starts)
+	}
+	if countByType(events, "message_delta") != 1 || countByType(events, "message_stop") != 1 ||
+		events[len(events)-2].Type != "message_delta" || events[len(events)-1].Type != "message_stop" {
+		t.Fatalf("expected one terminal message_delta and message_stop after the tool: %+v", events)
+	}
+	terminal := gjson.Parse(events[len(events)-2].Payload)
+	if terminal.Get("delta.stop_reason").String() != "tool_use" || terminal.Get("usage.input_tokens").Int() != 4 ||
+		terminal.Get("usage.output_tokens").Int() != 5 || terminal.Get("usage.cache_read_input_tokens").Int() != 6 {
+		t.Fatalf("unexpected terminal usage or stop reason: %s", terminal.Raw)
+	}
+}
+
 func TestStreaming_LateUsageOnlyDoesNotEmitAfterMessageStop(t *testing.T) {
 	events := runStream(t, streamReq,
 		`{"id":"c1","model":"m","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}`,
