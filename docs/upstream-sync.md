@@ -48,6 +48,10 @@ All four new top-level regressions failed on the fork base with only the tests a
 
 The preceding follow-up closes the earlier `6021aba9` Claude atomic-save item. The Home disconnect repair addressed draining active streams. Its separate caller-scope and selection-policy questions remain in the decision register. The Console, local review and native Claude development worktrees are separate from this selection. No additional already-approved upstream batch awaiting publication was identified.
 
+### Verified GitHub publication
+
+The fork published both selected changes in [`131aec20`](https://github.com/vpromise/CodexProxy/commit/131aec20d25192a85116e75c25bbafad9043aa2e). At 05:13:44 Asia/Shanghai, the Git SSH ref, GitHub branch API and individual commit API agreed on `131aec20d25192a85116e75c25bbafad9043aa2e`. The implemented tree is `098f6e6f0958aee3c71e347a39b52d278e0c89d0`. GitHub reported zero workflow runs, check runs and commit statuses for this SHA. Its empty aggregate status is `pending`. The configured workflows trigger on pull requests or tags. This follow-up records the source publication.
+
 ## 2026-12-03 follow-up at v8.1.11
 
 Upstream main and the latest stable tag still resolve to `52532d8f3d082d21360a192c6d76c8783847de97`. This follow-up uses the existing checkpoint and addresses two reported defects.
