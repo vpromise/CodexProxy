@@ -1,8 +1,21 @@
 # Upstream sync ledger
 
-Updated: 2026-12-01 (Asia/Shanghai). This ledger records selective backports from `router-for-me/CLIProxyAPI` into `vpromise/CodexProxy`, with their source validation and GitHub publication results.
+Updated: 2026-12-03 (Asia/Shanghai). This ledger records selective backports from `router-for-me/CLIProxyAPI` into `vpromise/CodexProxy`, with their source validation and GitHub publication results.
 
 **The reviewed upstream boundary is not a full merge boundary.** Local implementation and publication are recorded separately below. Only the selected behavior has been integrated in the indicated scope. Original upstream commits may remain outside this fork's ancestry, so GitHub's behind count is not a count of missing fixes. Published source and server deployment are separate states.
+
+## 2026-12-03 follow-up at v8.1.11
+
+Upstream main and the latest stable tag still resolve to `52532d8f3d082d21360a192c6d76c8783847de97`. This follow-up uses the existing checkpoint and addresses two reported defects.
+
+| Source | Fork change | Verified scope |
+| --- | --- | --- |
+| [CPA 6021aba9](https://github.com/router-for-me/CLIProxyAPI/commit/6021aba94ea110946747d88bebf0b2fc86c501bb) | [ddb6a524](https://github.com/vpromise/CodexProxy/commit/ddb6a524f30376930379f3b2c1feb0db8b4e1616) | Adapted for typed and reloaded Claude credentials. Private atomic replacement keeps previously opened readers on the old complete record. File sync and directory sync failures are distinguished. Git, object storage and PostgreSQL publish the staged record on an explicit save, including a retry with matching local bytes. |
+| Local Home WebSocket regression | [ed0a4048](https://github.com/vpromise/CodexProxy/commit/ed0a40485f24cf5b0a1b56304988290edb1c2886) | A disconnected upstream selection retires immediately for new work. Its active stream can finish delivering its terminal result before the normal release. External drains still cancel active attempts. |
+
+Before the changes, repeated Home turns stalled and a Claude credential test observed in-place modification. After the changes, the two Home peer behaviors passed 150 runs each. File replacement, a Git clone reading the published credential, retries after a failed object PUT and PostgreSQL upsert, cancellation and release during a drain were exercised with isolated fixtures.
+
+Go 1.27.4 on macOS arm64 passed the server build and the full suite with the two documented local-address bind exclusions reconfirmed independently (72 packages with tests). The seven affected packages passed under the race detector, including the PostgreSQL integration test. The source changes were pushed normally to the fork's main branch and its head was read back at `ed0a4048`.
 
 ## Current checkpoint - 2026-12-01
 
@@ -20,7 +33,7 @@ GitHub release and ref checks started at 21:55:01 Asia/Shanghai. A second check 
 | [`402d4586`](https://github.com/router-for-me/CLIProxyAPI/commit/402d45866b6ffab0ad3285f1c56f3fc5d0757ea5) | Adapted | Clone allocated empty header overrides as well as populated maps without collapsing nil. A regression covers the input and all exported registry views. |
 | [`91619936`](https://github.com/router-for-me/CLIProxyAPI/commit/91619936f39d11ccebd9fde0b6faf2935f065365) | Merge | No extra changes in remerge diff. Component commits were reviewed individually. |
 | [`54ed2ba2`](https://github.com/router-for-me/CLIProxyAPI/commit/54ed2ba2016642abd897456f48d84b9f0fee6632) | Excluded | fix(util): strip empty, whitespace-only, and null enum values in Gemini schema cleaners (#8571). The selected behavior belongs to an unsupported provider. Primary changed path `internal/util/gemini_schema.go`. |
-| [`6021aba9`](https://github.com/router-for-me/CLIProxyAPI/commit/6021aba94ea110946747d88bebf0b2fc86c501bb) | Discussion U1/K5 | Local Codex OAuth has a dedicated atomic persistence and recovery path. Direct Claude token writes still truncate. Review permissions, cleanup, replacement effects on watchers and the existing refresh ownership and recovery rules before extending atomic saves. |
+| [`6021aba9`](https://github.com/router-for-me/CLIProxyAPI/commit/6021aba94ea110946747d88bebf0b2fc86c501bb) | Adapted for Claude on 2026-12-03 | See the follow-up above for the local and remote-store save paths. The existing Codex refresh ownership and recovery implementation remains independent. |
 | [`7b4b3503`](https://github.com/router-for-me/CLIProxyAPI/commit/7b4b350360103b85cd6ffcc23d88f6c8f71dc8c5) | Discussion U8/K3 | Carries request cancellation into scheduler plugin RPC and expands ABI. Requires an enabled consumer and a defined cancellation and fallback contract. |
 | [`1cf870b4`](https://github.com/router-for-me/CLIProxyAPI/commit/1cf870b4c05f0684ac17dd369a9cb6855322c48a) | Excluded | The V8 test fixture and its named global registry entries are absent. |
 | [`32c0c459`](https://github.com/router-for-me/CLIProxyAPI/commit/32c0c459b0bccaa6438b2ee6335554219251b80d) | Discussion U1/K2 | Makes shutdown wait for in-flight refresh saves. Review the stop deadline and whether pending durable writes may continue under the fork’s existing cancellation and generation guards. |
