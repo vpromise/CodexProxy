@@ -63,7 +63,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, false, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
-	nativeWire := strictMessages && e.cfg != nil && e.cfg.ClaudeCode.NativeAPICompatibility
+	nativeWire := e.useNativeMessages(strictMessages)
 	controls := callerClaudeMessageControls(originalPayload, strictMessages)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	uncachedSingleTurn := singleUserTurn && countCacheControls(originalPayload) == 0
@@ -106,7 +106,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	if err != nil {
 		return nil, err
 	}
-	if rebuildMidSystemMessageEnabled(e.cfg, auth) {
+	if !nativeWire && rebuildMidSystemMessageEnabled(e.cfg, auth) {
 		body = rebuildMidSystemMessagesToTopLevel(body)
 	}
 
@@ -171,6 +171,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	body = helps.NormalizeClaudeAdvisorToolModels(body)
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	requestPath := helps.PayloadRequestPath(opts)
+	beforePayloadRules := body
 	var touchedPayloadPaths map[string]bool
 	body, touchedPayloadPaths = helps.ApplyPayloadConfigWithTrackedPaths(
 		e.cfg,
@@ -185,6 +186,9 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		opts.Headers,
 		claudeMessagesTrackedPayloadPaths...,
 	)
+	if errPrompt := helps.ValidateNativeClaudePrompt(nativeWire, beforePayloadRules, body); errPrompt != nil {
+		return nil, errPrompt
+	}
 	contextManagementState.payloadRuleTouched = touchedPayloadPaths["context_management"]
 	body = reconcileClaudeCodeSystemPlacementAfterPayload(body, systemPlacementState)
 	wasProbeOrHelper := isProbeOrHelper
@@ -303,7 +307,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		bodyForUpstream = stripClaudeCacheControls(bodyForUpstream)
 	}
 	cchBilling := ""
-	if cchSigning && !helps.ClaudeThreadContinues(bodyForUpstream) {
+	if !nativeWire && cchSigning && !helps.ClaudeThreadContinues(bodyForUpstream) {
 		if !nativeHelperProfile || claudeBodyNeedsBillingFallback(bodyForUpstream) {
 			cchBilling = claudeCCHFallbackBillingHeader(ctx, e.cfg, bodyForUpstream, claudeCodeDetection.Entrypoint)
 		}
@@ -431,7 +435,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			log.Errorf("response body close error: %v", errClose)
 		}
 		if strictMessages {
-			if rejection := claudeMessagesValidationRejection(httpResp, b); rejection != nil {
+			if rejection := claudeMessagesValidationRejection(httpResp, b, nativeWire && !fastRequest); rejection != nil {
 				return nil, rejection
 			}
 		}

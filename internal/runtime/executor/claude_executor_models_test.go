@@ -24,3 +24,35 @@ func TestOfficialClaudeCatalogRejectsIncompleteRefresh(t *testing.T) {
 		}
 	}
 }
+
+func TestOfficialClaudeCatalogRegistersVerifiedShortID(t *testing.T) {
+	auth := &cliproxyauth.Auth{Provider: "claude", Metadata: map[string]any{"access_token": "fixture"}}
+	transport := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		body := ""
+		status := http.StatusOK
+		switch r.URL.Path {
+		case "/v1/models":
+			body = `{"data":[{"id":"claude-haiku-4-5-20251001"},{"id":"claude-sonnet-4-5-20250929"}],"has_more":false}`
+		case "/v1/models/claude-haiku-4-5":
+			body = `{"id":"claude-haiku-4-5-20251001"}`
+		case "/v1/models/claude-sonnet-4-5":
+			status = http.StatusNotFound
+		default:
+			t.Fatalf("unexpected lookup %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+	})
+	ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(transport))
+	models, err := NewClaudeExecutor(nil).FetchOfficialModels(ctx, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]string{}
+	for _, model := range models {
+		registered[model.ID] = model.Name
+	}
+	if len(registered) != 3 || registered["claude-haiku-4-5"] != "claude-haiku-4-5-20251001" ||
+		registered["claude-sonnet-4-5-20250929"] == "" || registered["claude-haiku-4-5-20251001"] == "" {
+		t.Fatalf("unexpected registered model IDs: %v", registered)
+	}
+}

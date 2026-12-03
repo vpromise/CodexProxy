@@ -283,7 +283,7 @@ type CloakConfig struct {
 	// Mode controls cloaking behavior: "auto" (default), "always", or "never".
 	// Supplying this CloakConfig explicitly enables cloaking for an unprofiled API key.
 	// - "auto": preserve requests matching a measured native entrypoint; cloak other eligible clients
-	// - "always": cloak every client; request fingerprints cannot override operator policy
+	// - "always": cloak eligible clients. NativeAPICompatibility takes precedence on native first-party requests.
 	// - "never": never apply cloaking
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty"`
 

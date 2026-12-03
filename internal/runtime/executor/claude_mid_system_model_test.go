@@ -479,3 +479,89 @@ func TestValidateClaudeMidSystemMessageModel(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeClaudePreservesSystemMessagePosition(t *testing.T) {
+	cfg := midSystemConfig()
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	auth := midSystemAuth()
+	auth.Attributes["rebuild_mid_system_message"] = "true"
+	for _, model := range []string{"claude-sonnet-5", "claude-haiku-4-5-20251001"} {
+		for _, path := range []string{"execute", "stream", "count"} {
+			t.Run(model+"/"+path, func(t *testing.T) {
+				upstream := &midSystemUpstream{}
+				body := midSystemLegacyPayload(model)
+				err := runFinalThinkingExecutor(path, NewClaudeExecutor(cfg), upstream.context(t, nil), auth, cliproxyexecutor.Request{Model: model, Payload: body})
+				if model == "claude-haiku-4-5-20251001" {
+					assertMidSystemRejected(t, err, upstream)
+					return
+				}
+				if err != nil || !upstream.called {
+					t.Fatalf("dispatch = %t, error = %v", upstream.called, err)
+				}
+				for _, key := range []string{"system", "messages"} {
+					if gjson.GetBytes(upstream.body, key).Raw != gjson.GetBytes(body, key).Raw {
+						t.Fatalf("%s changed: %s", key, upstream.body)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestNativeClaudeDispatchKeepsCallerSystem(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	auth := &cliproxyauth.Auth{Provider: "claude", Metadata: claudeOAuthTestMetadata()}
+	auth.Metadata["access_token"] = "sk-ant-oat-local-test-only"
+	const model = "claude-sonnet-4-6"
+	for _, path := range []string{"execute", "stream", "count"} {
+		for _, system := range []string{"", `,"system":"caller only"`, `,"system":[{"type":"text","text":"caller only"}]`} {
+			t.Run(path+"/"+system, func(t *testing.T) {
+				payload := []byte(`{"model":"claude-sonnet-4-6","max_tokens":32,"messages":[{"role":"user","content":"hello"}]` + system + `}`)
+				upstream := &midSystemUpstream{}
+				err := runFinalThinkingExecutor(path, NewClaudeExecutor(cfg), upstream.context(t, nil), auth, cliproxyexecutor.Request{Model: model, Payload: payload})
+				if err != nil || !upstream.called {
+					t.Fatalf("dispatch = %t, error = %v", upstream.called, err)
+				}
+				for _, key := range []string{"system", "messages"} {
+					if gjson.GetBytes(upstream.body, key).Raw != gjson.GetBytes(payload, key).Raw {
+						t.Fatalf("upstream changed %s", key)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestNativeClaudePayloadRulesRespectCallerPrompt(t *testing.T) {
+	const model = "claude-sonnet-4-6"
+	const payload = `{"model":"claude-sonnet-4-6","max_tokens":32,"messages":[{"role":"user","content":"original"}]}`
+	for _, path := range []string{"execute", "stream"} {
+		for _, field := range []string{"system", "messages.0.content", `\system`, "max_tokens"} {
+			t.Run(path+"/"+field, func(t *testing.T) {
+				value := any("changed")
+				if field == "max_tokens" {
+					value = 64
+				}
+				cfg := midSystemConfig()
+				cfg.ClaudeCode.NativeAPICompatibility = true
+				cfg.Payload.Override = []config.PayloadRule{{
+					Models: []config.PayloadModelRule{{Name: model, Protocol: "claude"}},
+					Params: map[string]any{field: value},
+				}}
+				upstream := &midSystemUpstream{}
+				err := runFinalThinkingExecutor(path, NewClaudeExecutor(cfg), upstream.context(t, nil), midSystemAuth(), cliproxyexecutor.Request{Model: model, Payload: []byte(payload)})
+				if field == "max_tokens" {
+					if err != nil || !upstream.called || gjson.GetBytes(upstream.body, field).Int() != 64 {
+						t.Fatalf("unrelated rule: dispatched=%t error=%v", upstream.called, err)
+					}
+				} else {
+					var conflict *cliproxyauth.Error
+					if !errors.As(err, &conflict) || upstream.called || !conflict.IsRequestScoped() || conflict.StatusCode() != http.StatusInternalServerError {
+						t.Fatalf("prompt rule: dispatched=%t error=%v", upstream.called, err)
+					}
+				}
+			})
+		}
+	}
+}
