@@ -663,6 +663,8 @@ func TestCustomNativeClaudeLocalCountControls(t *testing.T) {
 		{name: "unknown beta", model: "claude-opus-5-5", beta: "unknown-count-test", reject: true},
 		{name: "zero budget", model: "anthropic/claude-sonnet-4.6", thinking: `{"type":"enabled","budget_tokens":0}`, reject: true},
 		{name: "valid extended budget", model: "claude-sonnet-4-6", thinking: `{"type":"enabled","budget_tokens":1024}`},
+		{name: "version-first deployment rejects manual thinking", model: "anthropic/claude-4.7-opus-20260416", thinking: `{"type":"enabled","budget_tokens":1024}`, reject: true},
+		{name: "sonnet 5 rejects manual thinking", model: "claude-sonnet-5", thinking: `{"type":"enabled","budget_tokens":1024}`, reject: true},
 		{name: "unsupported manual thinking", model: "anthropic/claude-haiku-5.5", thinking: `{"type":"enabled","budget_tokens":1024}`, reject: true},
 		{name: "valid adaptive thinking", model: "claude-haiku-5-5", thinking: `{"type":"adaptive"}`},
 	} {

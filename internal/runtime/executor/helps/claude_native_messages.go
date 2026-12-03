@@ -121,7 +121,8 @@ func validateCustomClaudeThinkingBudget(model string, thinking gjson.Result) err
 		return nil
 	}
 	switch model {
-	case "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5":
+	case "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5", "claude-opus-5",
+		"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5":
 		// https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting
 		return nativeMessagesInputError(`"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`)
 	}
