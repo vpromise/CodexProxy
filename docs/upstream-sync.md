@@ -73,6 +73,10 @@ Six new top-level regressions failed on the original code with only tests added.
 
 Historical decision mappings below still apply. The management plan-label changes on the review base resolve the earlier display-name concern. They do not introduce offline persistence of raw subscription metadata (`e9b7e9ac`). The V8 execution-refresh and Home route-selection proposals are distinct from the selected value-copy and test-fixture fixes.
 
+### Verified public implementation
+
+At 2026-12-04T05:09:27+08:00, the Git remote ref, GitHub branch API and commit API all identified [the public implementation bc10f667](https://github.com/vpromise/CodexProxy/commit/bc10f6673ebaf9d983c9351990e7437934ff2d14) on main with tree `4697643527a48af62f1d990ea4480d29113e7ba6`. GitHub returned zero workflow runs, check runs and individual commit statuses. Its empty combined status was pending. The current workflows target pull requests or tags. This entry records publication of the tested implementation.
+
 ## Management plan labels, 2026-12-03
 
 The quota cards now show Claude Pro, Max and Ultra and Codex Pro 100, Pro 200 and Pro 500. Claude profile rate tiers distinguish the two higher personal plans. A shared Max flag alone leaves the tier unconfirmed. Active organization plans take precedence. Sources include [Claude pricing](https://claude.com/pricing), [the Codex status labels](https://github.com/openai/codex/blob/1b8b5560bc2892be957af68878033219b46c9b7a/codex-rs/tui/src/status/helpers.rs#L202-L209) and the [upstream management panel](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/tree/v1.29.4).
