@@ -20,6 +20,13 @@ func TestCustomNativeClaudeControls(t *testing.T) {
 		{name: "disabled", model: "claude-haiku-5-5", fields: `"max_tokens":16,"thinking":{"type":"disabled"}`},
 		{name: "required token limit", model: "claude-sonnet-5-5", fields: `"messages":[]`, message: "max_tokens: Field required"},
 		{name: "old model zero manual budget", model: "claude-sonnet-4-6", fields: `"max_tokens":16,"thinking":{"type":"enabled","budget_tokens":0}`, message: "thinking.enabled.budget_tokens: Input should be greater than or equal to 1024"},
+		{name: "sonnet 5 adaptive by default", model: "claude-sonnet-5", fields: `"max_tokens":16`, display: "omitted"},
+		{name: "opus 5 dated thinking default", model: "anthropic/claude-opus-5-20260723", fields: `"max_tokens":16`, display: "omitted"},
+		{name: "opus 4.7 adaptive display", model: "claude-opus-4-7", fields: `"max_tokens":16,"thinking":{"type":"adaptive"}`, display: "omitted"},
+		{name: "opus 4.8 explicit summary", model: "claude-opus-4-8", fields: `"max_tokens":16,"thinking":{"type":"adaptive","display":"summarized"}`, display: "summarized"},
+		{name: "opus 4.8 thinking defaults off", model: "claude-opus-4-8", fields: `"max_tokens":16`},
+		{name: "canonical OpenRouter dated model", model: "anthropic/claude-4.7-opus-20260416", fields: `"max_tokens":16,"thinking":{"type":"adaptive"}`, display: "omitted"},
+		{name: "unrelated version-first deployment", model: "claude-4.7-opus-20260416", fields: `"max_tokens":16,"thinking":{"type":"adaptive"}`},
 		{name: "haiku extended display", model: "anthropic/claude-haiku-4.5-20251001", fields: `"max_tokens":2048,"thinking":{"type":"enabled","budget_tokens":1024}`, display: "summarized"},
 		{name: "sonnet adaptive display", model: "claude-sonnet-4-6", fields: `"max_tokens":2048,"thinking":{"type":"adaptive"}`, display: "summarized"},
 		{name: "keep explicit display", model: "claude-sonnet-4-6", fields: `"max_tokens":2048,"thinking":{"type":"adaptive","display":"omitted"}`, display: "omitted"},
@@ -43,6 +50,9 @@ func TestCustomNativeClaudeControls(t *testing.T) {
 			}
 			if err != nil || gjson.GetBytes(rendered, "thinking.display").String() != tc.display {
 				t.Fatalf("body %s, error %v", rendered, err)
+			}
+			if !gjson.GetBytes(body, "thinking").Exists() && tc.display == "" && gjson.GetBytes(rendered, "thinking").Exists() {
+				t.Fatal("enabled thinking implicitly on a model that defaults to off")
 			}
 		})
 	}

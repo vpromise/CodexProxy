@@ -62,10 +62,12 @@ func PrepareCustomNativeClaudeMessages(original, body []byte, headers http.Heade
 	}
 	kind := thinking.Get("type").String()
 	switch model {
-	case "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5":
+	case "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-5", "claude-opus-5":
 		if !thinking.Exists() {
 			return sjson.SetRawBytes(body, "thinking", []byte(`{"type":"adaptive","display":"omitted"}`))
 		}
+		fallthrough
+	case "claude-opus-4-7", "claude-opus-4-8":
 		if kind == "adaptive" {
 			return sjson.SetBytes(body, "thinking.display", "omitted")
 		}
@@ -101,6 +103,14 @@ func customClaudeModel(id string) string {
 	if dash := strings.LastIndexByte(model, '-'); dash >= 0 {
 		if _, err := time.Parse("20060102", model[dash+1:]); err == nil {
 			model = model[:dash]
+		}
+	}
+	// OpenRouter also publishes dated Anthropic 4.x IDs with the version
+	// before the family, for example anthropic/claude-4.7-opus-20260416.
+	if strings.HasPrefix(id, "anthropic/") {
+		version, family, ok := strings.Cut(strings.TrimPrefix(model, "claude-"), "-")
+		if ok && slices.Contains([]string{"haiku", "sonnet", "opus"}, family) && slices.Contains([]string{"4.5", "4.6", "4.7", "4.8"}, version) {
+			model = "claude-" + family + "-" + version
 		}
 	}
 	return strings.ReplaceAll(model, ".", "-")
