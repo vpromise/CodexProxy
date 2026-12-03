@@ -61,22 +61,19 @@ func PrepareCustomNativeClaudeMessages(original, body []byte, headers http.Heade
 		return body, nil
 	}
 	kind := thinking.Get("type").String()
-	switch model {
-	case "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-5", "claude-opus-5":
-		if !thinking.Exists() {
+	if onByDefault, known := customClaudeAdaptiveModelDefaults[model]; known {
+		if onByDefault && !thinking.Exists() {
 			return sjson.SetRawBytes(body, "thinking", []byte(`{"type":"adaptive","display":"omitted"}`))
 		}
-		fallthrough
-	case "claude-opus-4-7", "claude-opus-4-8":
 		if kind == "adaptive" {
 			return sjson.SetBytes(body, "thinking.display", "omitted")
 		}
-	case "claude-haiku-4-5", "claude-sonnet-4-6":
-		// These models default to summarized only when thinking is enabled.
-		// https://platform.claude.com/docs/en/build-with-claude/thinking#controlling-thinking-display
-		if kind == "enabled" || (model == "claude-sonnet-4-6" && kind == "adaptive") {
-			return sjson.SetBytes(body, "thinking.display", "summarized")
-		}
+		return body, nil
+	}
+	// These models default to summarized only when thinking is enabled.
+	// https://platform.claude.com/docs/en/build-with-claude/thinking#controlling-thinking-display
+	if (model == "claude-haiku-4-5" && kind == "enabled") || (model == "claude-sonnet-4-6" && (kind == "enabled" || kind == "adaptive")) {
+		return sjson.SetBytes(body, "thinking.display", "summarized")
 	}
 	return body, nil
 }
@@ -116,13 +113,26 @@ func customClaudeModel(id string) string {
 	return strings.ReplaceAll(model, ".", "-")
 }
 
+// These models reject manual extended thinking and default to omitted display
+// in adaptive mode. The value specifies whether thinking is on by default.
+var customClaudeAdaptiveModelDefaults = map[string]bool{
+	"claude-opus-4-7":   false,
+	"claude-opus-4-8":   false,
+	"claude-sonnet-5":   true,
+	"claude-opus-5":     true,
+	"claude-fable-5":    true,
+	"claude-fable-5-1":  true,
+	"claude-fable-5-2":  true,
+	"claude-haiku-5-5":  true,
+	"claude-sonnet-5-5": true,
+	"claude-opus-5-5":   true,
+}
+
 func validateCustomClaudeThinkingBudget(model string, thinking gjson.Result) error {
 	if thinking.Get("type").String() != "enabled" {
 		return nil
 	}
-	switch model {
-	case "claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5", "claude-opus-5",
-		"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5":
+	if _, known := customClaudeAdaptiveModelDefaults[model]; known {
 		// https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting
 		return nativeMessagesInputError(`"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`)
 	}
