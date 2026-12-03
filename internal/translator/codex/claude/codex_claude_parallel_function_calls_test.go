@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -301,5 +302,61 @@ func TestConvertCodexResponseToClaude_StreamTerminalHydratesInterleavedFunctionC
 			blocks := assertCodexClaudeContentBlockLifecycle(t, translateCodexClaudeChunks(t, chunks))
 			assertParallelCodexClaudeToolCalls(t, blocks)
 		})
+	}
+}
+
+func TestConvertCodexResponseToClaude_StreamQueuedFunctionCallArgumentsSurviveCallerMutation(t *testing.T) {
+	originalRequest := []byte(`{"stream":true,"tools":[{"name":"Read"}]}`)
+	var state any
+	var outputs [][]byte
+	feed := func(chunk []byte) {
+		outputs = append(outputs, ConvertCodexResponseToClaude(context.Background(), "gpt-5", originalRequest, nil, chunk, &state)...)
+	}
+
+	feed([]byte(`data: {"type":"response.created","response":{"id":"resp_parallel","model":"gpt-5"}}`))
+	feed([]byte(`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_a","name":"Read"},"output_index":1}`))
+	feed([]byte(`data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_b","name":"Read"},"output_index":2}`))
+
+	// call_b is queued behind call_a, so its first delta stays buffered until
+	// call_a finishes; mutating the caller buffer now must not corrupt it.
+	deltaB := []byte(`data: {"type":"response.function_call_arguments.delta","delta":"BBBB","output_index":2}`)
+	feed(deltaB)
+	index := bytes.Index(deltaB, []byte("BBBB"))
+	if index < 0 {
+		t.Fatalf("test delta does not contain marker bytes: %s", deltaB)
+	}
+	copy(deltaB[index:], []byte("XXXX"))
+
+	feed([]byte(`data: {"type":"response.function_call_arguments.delta","delta":"{\"file_path\":\"a\"}","output_index":1}`))
+	feed([]byte(`data: {"type":"response.function_call_arguments.done","arguments":"{\"file_path\":\"a\"}","output_index":1}`))
+	feed([]byte(`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_a","name":"Read","arguments":"{\"file_path\":\"a\"}"},"output_index":1}`))
+	feed([]byte(`data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_b","name":"Read","arguments":"BBBB"},"output_index":2}`))
+
+	blocks := assertCodexClaudeContentBlockLifecycle(t, outputs)
+	if len(blocks) != 2 {
+		t.Fatalf("content block count = %d, want 2", len(blocks))
+	}
+	if blocks[1].Arguments != "BBBB" {
+		t.Fatalf("queued call arguments = %q, want %q after caller buffer mutation", blocks[1].Arguments, "BBBB")
+	}
+}
+
+func TestUpdateCodexFunctionCallArgumentsAllocationBudget(t *testing.T) {
+	const chunks = 1024
+	const delta = "0123456789abcdef"
+	allocs := testing.AllocsPerRun(5, func() {
+		call := new(codexFunctionCallStream)
+		for range chunks {
+			updateCodexFunctionCallArguments(call, delta, true)
+		}
+		params := &ConvertCodexResponseToClaudeParams{ActiveFunctionCall: call}
+		call.Started = true
+		wire := appendCodexFunctionCallBufferedArguments(nil, params, call)
+		if !bytes.Contains(wire, []byte(strings.Repeat(delta, chunks))) {
+			t.Fatal("lost function arguments")
+		}
+	})
+	if allocs > 128 {
+		t.Fatalf("1024 argument fragments required %.0f allocations", allocs)
 	}
 }

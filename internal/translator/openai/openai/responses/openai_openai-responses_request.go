@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"net/url"
 	"strings"
 
 	translatorcommon "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/common"
@@ -506,38 +507,81 @@ func appendStandaloneResponsesToolOutputAsUser(output gjson.Result, setContent f
 }
 
 func setFunctionCallOutputContent(toolMessage []byte, output gjson.Result) []byte {
-	structuredContent := output
-	if output.Type == gjson.String {
-		if !gjson.Valid(output.String()) {
-			toolMessage, _ = sjson.SetBytes(toolMessage, "content", output.String())
-			return toolMessage
-		}
-		structuredContent = gjson.Parse(output.String())
+	if parts := chatToolOutputImageParts(output); parts != nil {
+		return translatorcommon.SetRawArrayItems(toolMessage, "content", parts)
 	}
-
-	if hasChatToolOutputImagePart(structuredContent) {
-		contentItems := make([][]byte, 0, len(structuredContent.Array()))
-		for _, item := range structuredContent.Array() {
-			contentItems = append(contentItems, chatToolOutputContentPart(item))
-		}
-		return translatorcommon.SetRawArrayItems(toolMessage, "content", contentItems)
-	}
-
 	toolMessage, _ = sjson.SetBytes(toolMessage, "content", output.String())
 	return toolMessage
 }
 
 func setCustomToolCallOutputContent(toolMessage []byte, output gjson.Result) []byte {
-	structuredContent := output
-	if output.Type == gjson.String && gjson.Valid(output.String()) {
-		structuredContent = gjson.Parse(output.String())
+	if parts := chatToolOutputImageParts(output); parts != nil {
+		return translatorcommon.SetRawArrayItems(toolMessage, "content", parts)
 	}
-	if hasChatToolOutputImagePart(structuredContent) {
-		return setFunctionCallOutputContent(toolMessage, output)
-	}
-
 	toolMessage, _ = sjson.SetBytes(toolMessage, "content", responsesToolOutputText(output))
 	return toolMessage
+}
+
+func chatToolOutputImageParts(output gjson.Result) [][]byte {
+	if output.Type == gjson.String {
+		// Only a complete array of valid text and image parts represents legacy
+		// encoded media. Mixed tool records and arbitrary JSON remain text.
+		raw := strings.Trim(output.String(), " \t\r\n")
+		if !strings.HasPrefix(raw, "[") || !gjson.Valid(raw) {
+			return nil
+		}
+		output = gjson.Parse(raw)
+		for _, part := range output.Array() {
+			switch part.Get("type").String() {
+			case "text", "input_text", "output_text":
+				if part.Get("text").Type != gjson.String {
+					return nil
+				}
+			case "image_url", "input_image":
+				imageURL, detail, ok := chatToolOutputImageFields(part)
+				if !ok || !usableEncodedToolImageURL(imageURL) {
+					return nil
+				}
+				detailPath := "detail"
+				if part.Get("type").String() == "image_url" {
+					detailPath = "image_url.detail"
+				}
+				if part.Get(detailPath).Exists() && detail == "" {
+					return nil
+				}
+			default:
+				return nil
+			}
+		}
+	}
+	if !hasChatToolOutputImagePart(output) {
+		return nil
+	}
+	items := output.Array()
+	parts := make([][]byte, 0, len(items))
+	for _, item := range items {
+		parts = append(parts, chatToolOutputContentPart(item))
+	}
+	return parts
+}
+
+func usableEncodedToolImageURL(raw string) bool {
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		return u.Hostname() != ""
+	case "data":
+		header, data, ok := strings.Cut(u.Opaque, ",")
+		mediaType, _, _ := strings.Cut(strings.ToLower(header), ";")
+		return ok && data != "" && strings.HasPrefix(mediaType, "image/") && len(mediaType) > len("image/")
+	}
+	return false
 }
 
 func chatToolOutputContentPart(item gjson.Result) []byte {

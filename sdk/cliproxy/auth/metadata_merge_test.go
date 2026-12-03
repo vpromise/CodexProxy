@@ -404,3 +404,21 @@ func TestMergeRefreshedAuth(t *testing.T) {
 		}
 	})
 }
+
+func TestMergeRefreshedAuthSnapshotOwnsItsErrorsAndModelStates(t *testing.T) {
+	base := &Auth{ID: "unit", Provider: "claude", Metadata: map[string]any{}}
+	current, refreshed := base.Clone(), base.Clone()
+	current.Unavailable = true
+	current.LastError = &Error{Code: "current"}
+	refreshed.ModelStates = map[string]*ModelState{"model": {StatusMessage: "refreshed", LastError: &Error{Code: "model"}}}
+	merged := MergeRefreshedAuth(base, current, refreshed)
+	if merged.LastError == nil || merged.LastError.Code != "current" || merged.ModelStates["model"] == nil {
+		t.Fatalf("unexpected merge: %#v", merged)
+	}
+	current.LastError.Code = "edited"
+	refreshed.ModelStates["model"].StatusMessage = "edited"
+	refreshed.ModelStates["model"].LastError.Code = "edited"
+	if merged.LastError.Code != "current" || merged.ModelStates["model"].StatusMessage != "refreshed" || merged.ModelStates["model"].LastError.Code != "model" {
+		t.Fatalf("merge shares mutable state: credential=%+v model=%+v", merged.LastError, merged.ModelStates["model"])
+	}
+}

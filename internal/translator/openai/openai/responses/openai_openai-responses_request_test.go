@@ -1903,3 +1903,34 @@ func TestConvertOpenAIResponsesRequestToOpenAIChatCompletions_NamespaceToolPrefi
 		t.Fatalf("splitResponsesQualifiedFunctionCallFromRequest(raw, \"fs_read\") = (%q, %q), want (\"fs_read\", \"\")", name, namespace)
 	}
 }
+
+func TestResponsesStringToolOutputOnlyUnwrapsValidImageArrays(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"mixed_record", `[{"type":"input_image","image_url":"https://example.invalid/image.png"},{"type":"file","name":"directory-entry"}]`},
+		{"non_object", `[{"type":"input_image","image_url":"https://example.invalid/image.png"},42]`},
+		{"bad_url", `[{"type":"input_image","image_url":"relative.png"}]`},
+		{"empty_host", `[{"type":"input_image","image_url":"https:///image.png"}]`},
+		{"empty_payload", `[{"type":"input_image","image_url":"data:image/png;base64,"}]`},
+		{"wrong_detail", `[{"type":"input_image","image_url":"https://example.invalid/image.png","detail":"other"}]`},
+		{"directory", "  [{\"name\":\"a\",\"type\":\"file\"}]\n"},
+	} {
+		for _, call := range []string{"function_call", "custom_tool_call"} {
+			for _, paired := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s/paired=%t", tc.name, call, paired), func(t *testing.T) {
+					prefix, path := "", "messages.0"
+					if paired {
+						prefix = fmt.Sprintf(`{"type":%q,"call_id":"id","name":"view","arguments":"{}","input":"x"},`, call)
+						path = "messages.1"
+					}
+					raw := []byte(fmt.Sprintf(`{"input":[%s{"type":%q,"call_id":"id","output":%q}]}`, prefix, call+"_output", tc.value))
+					out := ConvertOpenAIResponsesRequestToOpenAIChatCompletions("unit", raw, false)
+					msg := gjson.GetBytes(out, path)
+					content := msg.Get("content")
+					if content.Type != gjson.String || content.String() != tc.value {
+						t.Fatalf("wanted original tool text %q, got %s", tc.value, msg.Raw)
+					}
+				})
+			}
+		}
+	}
+}

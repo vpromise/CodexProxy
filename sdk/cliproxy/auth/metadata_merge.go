@@ -107,7 +107,7 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 
 		if hasNewConcurrentError {
 			// A new error occurred concurrently (e.g. 503, 429, timeout). Preserve it.
-			merged.LastError = current.LastError
+			merged.LastError = cloneError(current.LastError)
 			merged.Status = current.Status
 			merged.Unavailable = current.Unavailable
 			merged.StatusMessage = current.StatusMessage
@@ -147,7 +147,7 @@ func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
 			changedByUser := !reflect.DeepEqual(baseState, currentState)
 
 			if changedByExecutor && !changedByUser {
-				merged.ModelStates[model] = updState
+				merged.ModelStates[model] = updState.Clone()
 			}
 		}
 		if baseModels != nil {

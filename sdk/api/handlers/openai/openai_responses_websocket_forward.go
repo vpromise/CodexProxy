@@ -251,6 +251,12 @@ func writeResponsesWebsocketTerminalError(
 			_, _ = writer.closeWithoutError()
 			return nil, false, errBuild
 		}
+	} else {
+		normalized, errNormalize := normalizeResponsesWebsocketErrorCode(payload)
+		if errNormalize != nil {
+			return nil, false, errNormalize
+		}
+		payload = normalized
 	}
 
 	wrote, errClose := writer.closeWithPayload(payload)
@@ -587,13 +593,15 @@ func buildResponsesWebsocketErrorPayload(errMsg *interfaces.ErrorMessage) ([]byt
 		}
 	}
 
-	if len(body) > 0 && json.Valid(body) {
-		errorNode := gjson.GetBytes(body, "error")
-		if errorNode.Exists() {
-			payload, errSet = sjson.SetRawBytes(payload, "error", []byte(errorNode.Raw))
-		} else {
-			payload, errSet = sjson.SetRawBytes(payload, "error", body)
-		}
+	root := gjson.ParseBytes(body)
+	errObject := root
+	if root.IsArray() && root.Get("#").Int() == 1 {
+		errObject = root.Get("0.error")
+	} else if nested := root.Get("error"); nested.Exists() {
+		errObject = nested
+	}
+	if errObject.IsObject() {
+		payload, errSet = sjson.SetRawBytes(payload, "error", []byte(errObject.Raw))
 		if errSet != nil {
 			return nil, errSet
 		}
@@ -610,7 +618,25 @@ func buildResponsesWebsocketErrorPayload(errMsg *interfaces.ErrorMessage) ([]byt
 		}
 	}
 
-	return payload, nil
+	return normalizeResponsesWebsocketErrorCode(payload)
+}
+
+// Responses clients decode error.code as a nullable string. Preserve extension
+// fields and existing string or null codes in both generated and relayed frames.
+func normalizeResponsesWebsocketErrorCode(payload []byte) ([]byte, error) {
+	code := gjson.GetBytes(payload, "error.code")
+	if !code.Exists() || code.Type == gjson.Null || code.Type == gjson.String {
+		return payload, nil
+	}
+	if status := gjson.GetBytes(payload, "error.status"); status.Type == gjson.String && strings.TrimSpace(status.String()) != "" {
+		return sjson.SetBytes(payload, "error.code", strings.TrimSpace(status.String()))
+	}
+	switch code.Type {
+	case gjson.Number, gjson.True, gjson.False:
+		return sjson.SetBytes(payload, "error.code", code.Raw)
+	default:
+		return sjson.DeleteBytes(payload, "error.code")
+	}
 }
 
 func writeResponsesWebsocketError(writer *responsesWebsocketWriter, wsTimelineLog websocketTimelineAppender, errMsg *interfaces.ErrorMessage) ([]byte, error) {
