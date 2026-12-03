@@ -4,6 +4,12 @@ Updated: 2026-12-03 (Asia/Shanghai). This ledger records selective backports fro
 
 **The reviewed upstream boundary is not a full merge boundary.** Local implementation and publication are recorded separately below. Only the selected behavior has been integrated in the indicated scope. Original upstream commits may remain outside this fork's ancestry, so GitHub's behind count is not a count of missing fixes. Published source and server deployment are separate states.
 
+## Native Messages integration verification - 2026-12-03
+
+The [integration commit](https://github.com/vpromise/CodexProxy/commit/4c664f5e5b67a4c467c7409016a12a955d0d8844) joins the reviewed v8.1.12 backports in `46ca90aa` with native Messages compatibility in `e1a62c6e`. The published GitHub main ref matched the integration commit. Its tree is `26bfe4c8e9a384a453867e8e0594312744d1e4d4`.
+
+The integrated source passed all 72 packages with tests on macOS with two address-binding tests selected for a separate Linux run. Both passed on linux/amd64 in an isolated network namespace. Four related packages also passed the race detector. A local HTTP fixture exercised the gateway and this executable together on macOS and Linux. The fixture covered Messages streaming and truncation, token counting, and propagation of an upstream 429 retry delay. The upstream for these requests was synthetic.
+
 ## CPA v8.1.12 review and Claude protocol backports - 2026-12-03
 
 At 05:03 Asia/Shanghai, the GitHub release API, Git tag and upstream main identified [v8.1.12](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.12) at `1c0d1cd5fea1cb2aeda5a06358bf74ae9277a3cd`. The stable release was published at 2026-12-02T15:58:02Z. Its 22 commits descend from the reviewed v8.1.11 checkpoint `52532d8f3d082d21360a192c6d76c8783847de97`. There are no merges or additional main-only commits at inspection. The isolated fork base was verified GitHub main `9bf815053f387baa07a89c1e0cabcf220fa3be54`, including the published Claude atomic-save and Home stream fixes below.
