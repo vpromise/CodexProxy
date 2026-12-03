@@ -80,6 +80,10 @@ const (
 	claudeMessageThreadsBeta         = "message-threads-2026-08-12"
 )
 
+func claudeModelHasThinkingSuffix(req cliproxyexecutor.Request, opts cliproxyexecutor.Options) bool {
+	return thinking.ParseSuffix(helps.PayloadRequestedModel(opts, req.Model)).HasSuffix || thinking.ParseSuffix(req.Model).HasSuffix
+}
+
 // applyClaudeRequestThinking always runs the canonical validation pipeline.
 func applyClaudeRequestThinking(body []byte, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, fromFormat, toFormat, provider string, nativeAnthropic bool) ([]byte, error) {
 	requestedSuffix := thinking.ParseSuffix(helps.PayloadRequestedModel(opts, req.Model))
@@ -116,9 +120,8 @@ func claudeNativeValidationOptions(req cliproxyexecutor.Request, opts cliproxyex
 		}
 	}
 	return thinking.ClaudeNativeRequestOptions{
-		APIVersion: version,
-		ThinkingOverridden: thinking.ParseSuffix(helps.PayloadRequestedModel(opts, req.Model)).HasSuffix ||
-			thinking.ParseSuffix(req.Model).HasSuffix,
+		APIVersion:         version,
+		ThinkingOverridden: claudeModelHasThinkingSuffix(req, opts),
 	}
 }
 
@@ -199,8 +202,8 @@ func preserveNativeClaudeMessageBetas(outgoing, incoming http.Header, extraBetas
 // A native client receives the provider's invalid_request_error verbatim. In
 // legacy mode keep the existing request-scoped handling for the four measured
 // failures. Other legacy errors retain their retry and credential policies.
-func claudeMessagesValidationRejection(resp *http.Response, body []byte, native bool) error {
-	if resp.StatusCode != http.StatusBadRequest ||
+func claudeMessagesValidationRejection(req *http.Request, resp *http.Response, body []byte, native bool) error {
+	if resp.StatusCode != http.StatusBadRequest || !gjson.ValidBytes(body) ||
 		gjson.GetBytes(body, "type").String() != "error" ||
 		gjson.GetBytes(body, "error.type").String() != "invalid_request_error" ||
 		claudeErrorIsCredentialScoped(resp.StatusCode, body) {
@@ -219,9 +222,16 @@ func claudeMessagesValidationRejection(resp *http.Response, body []byte, native 
 			return nil
 		}
 	}
+	// A delegated gateway may echo its own Authorization or API key in its
+	// diagnostic fields. Do not send those values to a downstream caller.
+	requestID := resp.Header.Get("Request-Id")
+	if !isAnthropicUpstreamURL(req.URL) && helps.ClaudeErrorContainsRequestCredential(body, requestID, req.Header) {
+		requestID = ""
+		body = []byte(`{"type":"error","error":{"type":"invalid_request_error","message":"Bad Request"}}`)
+	}
 	headers := make(http.Header)
 	headers.Set("Content-Type", "application/json")
-	if requestID := resp.Header.Get("Request-Id"); requestID != "" {
+	if requestID != "" {
 		headers.Set("Request-Id", requestID)
 	}
 	return &cliproxyexecutor.RequestTerminatedError{HTTPStatus: resp.StatusCode, Header: headers, Body: body}

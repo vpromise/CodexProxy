@@ -42,16 +42,22 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	if errTranslate != nil {
 		return cliproxyexecutor.Response{}, errTranslate
 	}
-	var errThinking error
-	body, errThinking = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
-	if errThinking != nil {
-		return cliproxyexecutor.Response{}, errThinking
+	if e.customNativeMessages(auth, req, from, baseURL) {
+		if err := helps.ValidateCustomClaudeTokenCount(e.upstreamModel(baseModel), body, resolveIncomingClaudeHeaders(ctx, opts.Headers), auth.Attributes); err != nil {
+			return cliproxyexecutor.Response{}, err
+		}
+	} else {
+		var errThinking error
+		body, errThinking = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
+		if errThinking != nil {
+			return cliproxyexecutor.Response{}, errThinking
+		}
+		if rebuildMidSystemMessageEnabled(e.cfg, auth) {
+			body = rebuildMidSystemMessagesToTopLevel(body)
+		}
+		body = helps.NormalizeClaudeAdvisorToolModels(body)
+		body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, helps.APIKeyModelIsCompat(req))
 	}
-	if rebuildMidSystemMessageEnabled(e.cfg, auth) {
-		body = rebuildMidSystemMessagesToTopLevel(body)
-	}
-	body = helps.NormalizeClaudeAdvisorToolModels(body)
-	body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, helps.APIKeyModelIsCompat(req))
 	if errValidate := validateClaudeTokenCountRequest(body, !isAnthropicUpstreamBase(baseURL)); errValidate != nil {
 		return cliproxyexecutor.Response{}, errValidate
 	}
@@ -333,7 +339,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 			log.Errorf("response body close error: %v", errClose)
 		}
 		if nativeWire {
-			if rejection := claudeMessagesValidationRejection(resp, b, nativeWire); rejection != nil {
+			if rejection := claudeMessagesValidationRejection(httpReq, resp, b, nativeWire); rejection != nil {
 				return cliproxyexecutor.Response{}, rejection
 			}
 		}

@@ -599,3 +599,87 @@ func TestClaudeNativeValidationPreservesUpstreamResponse(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomNativeClaudeMessagesKeepCallerFields(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	e := NewClaudeExecutor(cfg)
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fixture-key", "base_url": "https://messages.example"}}
+	const model = "anthropic/claude-opus-5.5"
+	const history = `[{"role":"user","content":"first"},{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"opaque-signed-content"},{"type":"text","text":"ok"}]},{"role":"user","content":"next"}]`
+	for _, path := range []string{"execute", "stream"} {
+		for _, display := range []string{"omitted", "summarized"} {
+			t.Run(path+"/"+display, func(t *testing.T) {
+				body := []byte(`{"model":"` + model + `","system":"Caller prompt","messages":` + history + `,"max_tokens":512,"output_config":{"effort":"high"},"thinking":{"type":"adaptive","display":"` + display + `"}}`)
+				up := &midSystemUpstream{}
+				err := runFinalThinkingExecutor(path, e, up.context(t, nil), auth, cliproxyexecutor.Request{Model: model, Payload: body})
+				if err != nil || !up.called {
+					t.Fatalf("dispatch=%t error=%v", up.called, err)
+				}
+				for _, field := range []string{"messages", "thinking", "output_config", "system"} {
+					if gjson.GetBytes(up.body, field).Raw != gjson.GetBytes(body, field).Raw {
+						t.Errorf("upstream changed %s", field)
+					}
+				}
+				if countCacheControls(up.body) != 0 {
+					t.Fatal("added a cache write")
+				}
+			})
+		}
+	}
+}
+
+func TestCustomNativeClaudeMessagesScope(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	e := NewClaudeExecutor(cfg)
+	req := cliproxyexecutor.Request{}
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fixture-native"}}
+	if !e.customNativeMessages(auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
+		t.Fatal("custom Claude API key did not select the native body contract")
+	}
+	if e.customNativeMessages(auth, req, sdktranslator.FormatOpenAI, "https://gateway.example") ||
+		e.customNativeMessages(auth, req, sdktranslator.FormatClaude, "https://api.anthropic.com") ||
+		NewClaudeExecutor(&config.Config{}).customNativeMessages(auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
+		t.Fatal("custom body contract selected for an ineligible route")
+	}
+	auth.Attributes["api_key"] = "sk-ant-oat-fixture"
+	if e.customNativeMessages(auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
+		t.Fatal("custom API-key policy applied to an OAuth token")
+	}
+}
+
+func TestCustomNativeClaudeLocalCountControls(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	executor := NewClaudeExecutor(cfg)
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fixture-key", "base_url": "https://messages.example", "header:Anthropic-Beta": "private-test-beta"}}
+	for _, tc := range []struct {
+		name, model, beta, thinking string
+		reject                      bool
+	}{
+		{name: "without output limit", model: "anthropic/claude-opus-5.5"},
+		{name: "configured private beta", model: "claude-opus-5-5", beta: "private-test-beta"},
+		{name: "unknown beta", model: "claude-opus-5-5", beta: "unknown-count-test", reject: true},
+		{name: "zero budget", model: "anthropic/claude-sonnet-4.6", thinking: `{"type":"enabled","budget_tokens":0}`, reject: true},
+		{name: "valid extended budget", model: "claude-sonnet-4-6", thinking: `{"type":"enabled","budget_tokens":1024}`},
+		{name: "unsupported manual thinking", model: "anthropic/claude-haiku-5.5", thinking: `{"type":"enabled","budget_tokens":1024}`, reject: true},
+		{name: "valid adaptive thinking", model: "claude-haiku-5-5", thinking: `{"type":"adaptive"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := http.Header{}
+			headers.Set("Anthropic-Beta", tc.beta)
+			up := &midSystemUpstream{}
+			payload, _ := sjson.SetBytes([]byte(`{"messages":[{"role":"user","content":"hello"}]}`), "model", tc.model)
+			if tc.thinking != "" {
+				payload, _ = sjson.SetRawBytes(payload, "thinking", []byte(tc.thinking))
+			}
+			err := runFinalThinkingExecutor("count", executor, up.context(t, headers), auth, cliproxyexecutor.Request{Model: tc.model, Payload: payload})
+			if tc.reject {
+				assertFinalThinkingRequestError(t, err, up.called)
+			} else if err != nil || up.called {
+				t.Fatalf("local count dispatched=%t, error=%v", up.called, err)
+			}
+		})
+	}
+}

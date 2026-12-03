@@ -81,7 +81,10 @@ routing:
 # Claude behavior. Default auto cloaking applies only to non-Claude-Code clients.
 disable-claude-cloak-mode: false
 claude-code:
-  # On first-party native Messages and count_tokens, preserve caller prompts.
+  # Preserve caller prompts on first-party native requests and custom Claude API-key
+  # Messages channels. Explicitly compatible models retain their translation rules.
+  # On custom endpoints token counting remains local. For Claude model IDs,
+  # unpublished beta names must be explicitly enabled in the channel's Anthropic-Beta header.
   # Credential cloak settings (including always and strict-mode) have no effect on those requests.
   # Payload rules targeting system or messages on these requests stop dispatch.
   # Omitting this setting retains the legacy default.

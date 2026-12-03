@@ -61,7 +61,8 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, false, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
-	nativeWire := e.useNativeMessages(strictMessages)
+	customNative := e.customNativeMessages(auth, req, from, baseURL)
+	nativeWire := customNative || e.useNativeMessages(strictMessages)
 	controls := callerClaudeMessageControls(originalPayload, strictMessages)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	uncachedSingleTurn := singleUserTurn && countCacheControls(originalPayload) == 0
@@ -98,13 +99,13 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	}
 	nativeThinkingWire := bytes.Clone(body)
 
-	// Canonical validation always runs. Recognized native 2.1.252 title helpers
-	// deliberately pair
-	// thinking:{type:"disabled"} with output_config.effort. The generic
-	// pipeline validates the request before the measured representation is restored.
-	body, err = applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
-	if err != nil {
-		return resp, err
+	// Native custom models own their thinking controls. An explicit model
+	// suffix still requests canonical rendering.
+	if !customNative || claudeModelHasThinkingSuffix(req, opts) {
+		body, err = applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
+		if err != nil {
+			return resp, err
+		}
 	}
 	if !nativeWire && rebuildMidSystemMessageEnabled(e.cfg, auth) {
 		body = rebuildMidSystemMessagesToTopLevel(body)
@@ -234,10 +235,17 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		cloaked,
 		isProbeOrHelper,
 	)
-	body = ensureModelMaxTokens(body, baseModel)
+	if customNative {
+		body, err = helps.PrepareCustomNativeClaudeMessages(originalPayload, body, incomingHeaders, auth.Attributes)
+		if err != nil {
+			return resp, err
+		}
+	} else {
+		body = ensureModelMaxTokens(body, baseModel)
+	}
 
 	finalModel := gjson.GetBytes(body, "model").String()
-	usesNativeContract := nativeWire || (nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, finalModel))
+	usesNativeContract := nativeAnthropic && (nativeWire || helps.ClaudeModelUsesNativeContract(req, finalModel))
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
 		validation.Stream = upstreamStream
@@ -245,11 +253,11 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			return resp, err
 		}
 	}
-	if !usesNativeContract || cloaked {
+	if !customNative && (!usesNativeContract || cloaked) {
 		body = disableThinkingIfToolChoiceForced(body)
 	}
 	body = reconcileClaudeCodeContextManagement(body, contextManagementState)
-	if !usesNativeContract || cloaked {
+	if !customNative && (!usesNativeContract || cloaked) {
 		body = normalizeClaudeSamplingForUpstream(body, nativePassthrough)
 	}
 
@@ -290,7 +298,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			bodyForUpstream, oauthToolNamesReverseMap = prepareClaudeOAuthToolNamesForUpstream(bodyForUpstream, mcpAliases)
 		}
 	}
-	bodyForUpstream = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, bodyForUpstream, baseModel, strictMessages || preserveNativePrefix || helps.APIKeyModelIsCompat(req))
+	if !customNative {
+		bodyForUpstream = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, bodyForUpstream, baseModel, strictMessages || preserveNativePrefix || helps.APIKeyModelIsCompat(req))
+	}
 	if fp.ApplyCLIIdentity {
 		bodyForUpstream, err = applyClaudeCLIIdentity(bodyForUpstream, auth, apiKey, claudeSessionID, fp.SynthesizeIdentity)
 		if err != nil {
@@ -442,8 +452,8 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		if errClose := errBody.Close(); errClose != nil {
 			log.Errorf("response body close error: %v", errClose)
 		}
-		if strictMessages {
-			if rejection := claudeMessagesValidationRejection(httpResp, b, nativeWire && !fastRequest); rejection != nil {
+		if strictMessages || customNative {
+			if rejection := claudeMessagesValidationRejection(httpReq, httpResp, b, nativeWire && !fastRequest); rejection != nil {
 				return resp, rejection
 			}
 		}

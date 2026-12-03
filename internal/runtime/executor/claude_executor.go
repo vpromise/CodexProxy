@@ -20,6 +20,7 @@ import (
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	cliproxysession "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/session"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -41,14 +42,22 @@ type ClaudeExecutor struct {
 
 // useNativeMessages reports the active protocol policy once per executor configuration.
 // Credential files can also supply cloaking options outside the YAML configuration.
-func (e *ClaudeExecutor) useNativeMessages(firstPartyMessages bool) bool {
-	if !firstPartyMessages || e.cfg == nil || !e.cfg.ClaudeCode.NativeAPICompatibility {
+func (e *ClaudeExecutor) useNativeMessages(eligible bool) bool {
+	if !eligible || e.cfg == nil || !e.cfg.ClaudeCode.NativeAPICompatibility {
 		return false
 	}
 	e.nativeCompatibilityNotice.Do(func() {
 		log.Info("claude-code.native-api-compatibility is active for native Messages and count_tokens. Legacy credential cloaking options, including always and strict-mode, do not apply to these requests")
 	})
 	return true
+}
+
+// Custom native Messages share the caller-owned body contract only. The origin
+// still determines credential handling, upstream capabilities and token counting.
+func (e *ClaudeExecutor) customNativeMessages(auth *cliproxyauth.Auth, req cliproxyexecutor.Request, from sdktranslator.Format, baseURL string) bool {
+	return from == sdktranslator.FormatClaude && !isAnthropicUpstreamBase(baseURL) &&
+		auth != nil && auth.AuthKind() == cliproxyauth.AuthKindAPIKey &&
+		!isClaudeOAuthToken(auth.Attributes["api_key"]) && !helps.APIKeyModelIsCompat(req) && e.useNativeMessages(true)
 }
 
 type claudeOAuthCancellationError struct {

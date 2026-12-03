@@ -67,7 +67,7 @@ type SDKConfig struct {
 
 // ClaudeCodeConfig configures Claude Code compatibility behavior.
 type ClaudeCodeConfig struct {
-	// NativeAPICompatibility preserves caller prompts and wire behavior for first-party Claude requests.
+	// NativeAPICompatibility preserves caller prompts on first-party and custom API-key native Claude requests.
 	NativeAPICompatibility bool `yaml:"native-api-compatibility,omitempty" json:"native-api-compatibility,omitempty"`
 
 	// OfficialModelDiscovery refreshes the first-party model catalog per OAuth credential.
