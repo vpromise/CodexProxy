@@ -35,6 +35,15 @@ beforeAll(async () => {
 });
 
 describe('CodexQuotaBody', () => {
+  test('renders official personal Pro plan names', () => {
+    for (const [planType, label] of [['prolite', 'Pro 100'], ['pro', 'Pro 200'], ['promax', 'Pro 500'], ['pro_lite', 'Pro 100'], ['pro-max', 'Pro 500']]) {
+      const html = renderToStaticMarkup(createElement(CodexQuotaBody, {
+        quota: { status: 'success', windows: [], planType }, classes,
+      }));
+      expect(html).toContain('>' + label + '<');
+    }
+  });
+
   const quota: CodexQuotaState = {
     status: 'success',
     planType: 'pro',

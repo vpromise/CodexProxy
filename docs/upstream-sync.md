@@ -10,6 +10,12 @@ Maintain shared inference, protocol handling, local management and the CLI in th
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
 
+## Management plan labels, 2026-12-03
+
+The quota cards now show Claude Pro, Max and Ultra and Codex Pro 100, Pro 200 and Pro 500. Claude profile rate tiers distinguish the two higher personal plans. A shared Max flag alone leaves the tier unconfirmed. Active organization plans take precedence. Sources include [Claude pricing](https://claude.com/pricing), [the Codex status labels](https://github.com/openai/codex/blob/1b8b5560bc2892be957af68878033219b46c9b7a/codex-rs/tui/src/status/helpers.rs#L202-L209) and the [upstream management panel](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/tree/v1.29.4).
+
+All 374 management tests, frontend lint, type checking, the reproducible embedded asset, Go vet and the standalone build passed. Go tests ran on macOS with the two Linux loopback binding cases verified separately in an isolated Linux ARM64 guest. This change affects the management UI and leaves the CPA release review checkpoint at its existing boundary.
+
 ## Native Messages integration verification - 2026-12-03
 
 The [integration commit](https://github.com/vpromise/CodexProxy/commit/4c664f5e5b67a4c467c7409016a12a955d0d8844) joins the reviewed v8.1.12 backports in `46ca90aa` with native Messages compatibility in `e1a62c6e`. The published GitHub main ref matched the integration commit. Its tree is `26bfe4c8e9a384a453867e8e0594312744d1e4d4`.

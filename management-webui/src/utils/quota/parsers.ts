@@ -44,8 +44,10 @@ export function normalizeQuotaFraction(value: unknown): number | null {
 }
 
 export function normalizePlanType(value: unknown): string | null {
-  const normalized = normalizeStringValue(value);
-  return normalized ? normalized.toLowerCase() : null;
+  const normalized = normalizeStringValue(value)?.toLowerCase();
+  if (normalized === 'pro_lite' || normalized === 'pro-lite') return 'prolite';
+  if (normalized === 'pro_max' || normalized === 'pro-max') return 'promax';
+  return normalized || null;
 }
 
 export function decodeBase64UrlPayload(value: string): string | null {

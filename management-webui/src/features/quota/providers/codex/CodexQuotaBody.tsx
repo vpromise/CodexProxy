@@ -1,5 +1,5 @@
 /**
- * Codex 额度渲染体：套餐 chip 行（elite=Pro 20x 液态铂金 / premium=金卡）、
+ * Codex 额度渲染体：套餐 chip 行（elite=Pro 500 液态铂金 / premium=金卡）、
  * 重置积分明细、用量窗口水位条。
  */
 
@@ -9,7 +9,6 @@ import type { CodexQuotaState } from '@/types';
 import {
   normalizePlanType,
   resolvePlanTier,
-  PREMIUM_CODEX_PLAN_TYPES,
   buildResetDisplay,
   formatInstantShort,
   parseIsoToMs,
@@ -24,7 +23,6 @@ import { collectQuotaRowInstants, pickUrgentRowId, resetCreditRowId } from '../.
 import type { QuotaBodyProps, QuotaClassMap } from '../../types';
 
 const getPlanValueClass = (planType: string | null, classes: QuotaClassMap): string => {
-  // elite/premium 顺序契约由 resolvePlanTier 承载（tests/quotaPlanTier.test.ts 守护）。
   const tier = resolvePlanTier(planType);
   if (tier === 'elite') return classes.elitePlanValue;
   if (tier === 'premium') return classes.premiumPlanValue;
@@ -52,9 +50,8 @@ export function CodexQuotaBody({ quota, classes }: QuotaBodyProps<CodexQuotaStat
     const normalized = normalizePlanType(pt);
     if (!normalized) return null;
     if (normalized === 'pro') return t('codex_quota.plan_pro');
-    if (PREMIUM_CODEX_PLAN_TYPES.has(normalized) && normalized !== 'pro') {
-      return t('codex_quota.plan_prolite');
-    }
+    if (normalized === 'prolite') return t('codex_quota.plan_prolite');
+    if (normalized === 'promax') return t('codex_quota.plan_promax');
     if (normalized === 'plus') return t('codex_quota.plan_plus');
     if (normalized === 'team') return t('codex_quota.plan_team');
     if (normalized === 'free') return t('codex_quota.plan_free');

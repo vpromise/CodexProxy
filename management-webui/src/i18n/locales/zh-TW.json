@@ -374,8 +374,8 @@
     "plan_free": "免費版",
     "plan_pro": "專業版",
     "plan_max": "Max",
-    "plan_max5": "Max 5x",
-    "plan_max20": "Max 20x",
+    "plan_ultra": "Ultra",
+    "plan_enterprise": "Enterprise",
     "plan_team": "團隊版"
   },
   "codex_quota": {
@@ -416,8 +416,9 @@
     "plan_plus": "Plus",
     "plan_team": "Team",
     "plan_free": "Free",
-    "plan_pro": "Pro 20x",
-    "plan_prolite": "Pro 5x"
+    "plan_pro": "Pro 200",
+    "plan_prolite": "Pro 100",
+    "plan_promax": "Pro 500"
   },
   "oauth_excluded": {
     "title": "OAuth 模型停用",

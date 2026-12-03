@@ -128,28 +128,30 @@ const parseClaudeProfilePayload = (payload: unknown): ClaudeProfileResponse | nu
   return null;
 };
 
-const resolveClaudePlanType = (profile: ClaudeProfileResponse | null): string | null => {
-  if (!profile) return null;
+export const resolveClaudePlanType = (profile: ClaudeProfileResponse | null): string | null => {
+  if (!profile?.account) return null;
+  const organization = profile.organization;
+  const type = normalizeStringValue(organization?.organization_type)?.toLowerCase();
+  const active = normalizeStringValue(organization?.subscription_status)?.toLowerCase() === 'active';
+  if (active && type === 'claude_team') return 'plan_team';
+  if (active && type === 'claude_enterprise') return 'plan_enterprise';
 
-  const hasClaudeMax = normalizeFlagValue(profile.account?.has_claude_max);
-  if (hasClaudeMax) return 'plan_max';
-
-  const hasClaudePro = normalizeFlagValue(profile.account?.has_claude_pro);
-  if (hasClaudePro) return 'plan_pro';
-
-  const organizationType = normalizeStringValue(
-    profile.organization?.organization_type
-  )?.toLowerCase();
-  const subscriptionStatus = normalizeStringValue(
-    profile.organization?.subscription_status
-  )?.toLowerCase();
-
-  if (organizationType === 'claude_team' && subscriptionStatus === 'active') {
-    return 'plan_team';
+  const tier = normalizeStringValue(organization?.rate_limit_tier)?.toLowerCase();
+  if (
+    normalizeFlagValue(profile.account.has_claude_ultra) ||
+    type === 'claude_ultra' ||
+    tier === 'default_claude_ultra' ||
+    tier === 'default_claude_max_20x'
+  ) {
+    return 'plan_ultra';
   }
+  if (tier === 'default_claude_max_5x') return 'plan_max';
 
-  if (hasClaudeMax === false && hasClaudePro === false) return 'plan_free';
-
+  const max = normalizeFlagValue(profile.account.has_claude_max);
+  const pro = normalizeFlagValue(profile.account.has_claude_pro);
+  if (max) return 'plan_unknown';
+  if (pro || type === 'claude_pro') return 'plan_pro';
+  if (max === false && pro === false && (!type || type === 'claude_free')) return 'plan_free';
   return null;
 };
 
