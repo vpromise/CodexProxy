@@ -44,3 +44,11 @@ func WithKeepAliveEndpoint(timeout time.Duration, onTimeout func()) ServerOption
 func WithRequestLoggerFactory(factory func(*config.Config, string) logging.RequestLogger) ServerOption {
 	return internalapi.WithRequestLoggerFactory(factory)
 }
+
+// ControlServerFactory builds an optional TLS server on its own listener.
+type ControlServerFactory = internalapi.ControlServerFactory
+
+// WithControlServer installs a dedicated listener managed by the shared service lifecycle.
+func WithControlServer(factory ControlServerFactory) ServerOption {
+	return internalapi.WithControlServer(factory)
+}

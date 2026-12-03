@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
+
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v7/sdk/proxyutil"
-	"strings"
 )
 
 // ConsoleBinding travels with a credential, never in public model or intake responses.
@@ -37,6 +37,19 @@ func ConsoleCredentialBinding(a *Auth) (*ConsoleBinding, error) {
 	return &b, nil
 }
 
+// CredentialOwnerPolicy validates the immutable binding against the running owner's configuration.
+type CredentialOwnerPolicy func(context.Context, *config.Config, *Auth, *ConsoleBinding) bool
+
+var ownerPolicy atomic.Pointer[CredentialOwnerPolicy]
+
+// RegisterCredentialOwnerPolicy is called once by the distribution entry point before startup.
+func RegisterCredentialOwnerPolicy(policy CredentialOwnerPolicy) {
+	if policy == nil || !ownerPolicy.CompareAndSwap(nil, &policy) {
+		panic("credential owner policy must be registered once before startup")
+	}
+	config.EnableManagedNodes()
+}
+
 // ValidateConsoleCredential rejects stale owners and routes before any upstream call.
 func ValidateConsoleCredential(ctx context.Context, cfg *config.Config, a *Auth) error {
 	b, err := ConsoleCredentialBinding(a)
@@ -46,35 +59,13 @@ func ValidateConsoleCredential(ctx context.Context, cfg *config.Config, a *Auth)
 	if b == nil {
 		return nil
 	}
-	if cfg == nil || !cfg.ConsoleNode.Enabled || cfg.Home.Enabled || b.NodeID != cfg.ConsoleNode.NodeID || b.InstanceID != cfg.ConsoleNode.InstanceID || a.ProxyURL != b.ProxyURL {
+	policy := ownerPolicy.Load()
+	if policy == nil || !(*policy)(ctx, cfg, a, b) {
 		return consoleBindingError()
-	}
-	matched := false
-	for _, p := range cfg.ConsoleNode.EgressProfiles {
-		if p.ID == b.ProfileID && p.Version == b.ProfileVersion && p.ProxyURL == b.ProxyURL {
-			matched = true
-			break
-		}
-	}
-	setting, err := proxyutil.Parse(b.ProxyURL)
-	if !matched || err != nil || (setting.Mode != proxyutil.ModeProxy && setting.Mode != proxyutil.ModeDirectIP) {
-		return consoleBindingError()
-	}
-	route := proxyutil.EgressFromContext(ctx)
-	if route.SourceIP != "" && (setting.Mode != proxyutil.ModeDirectIP || setting.URL.Host != route.SourceIP) {
-		return consoleBindingError()
-	}
-	// Additional per-account binding would change the explicitly managed route.
-	for _, key := range []string{"bind_ip", "bind-ip"} {
-		if strings.TrimSpace(a.Attributes[key]) != "" {
-			return consoleBindingError()
-		}
-		if value, _ := a.Metadata[key].(string); strings.TrimSpace(value) != "" {
-			return consoleBindingError()
-		}
 	}
 	return nil
 }
+
 func consoleBindingError() error {
 	return NewRequestScopedError("console_route_unavailable: Managed account owner or egress changed; administrator reconciliation required", 503)
 }

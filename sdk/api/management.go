@@ -120,3 +120,16 @@ func WriteOAuthCallbackFileForPendingSession(authDir, provider, state, code, err
 func PopulateAuthContext(ctx context.Context, c *gin.Context) context.Context {
 	return internalmanagement.PopulateAuthContext(ctx, c)
 }
+
+// EnrollmentRecord and EnrollmentStore use the local management record format and writer lock.
+type EnrollmentRecord = internalmanagement.EnrollmentRecord
+type EnrollmentStore = internalmanagement.EnrollmentStore
+
+func OpenEnrollmentStore(authDir string) EnrollmentStore {
+	return internalmanagement.OpenEnrollmentStore(authDir)
+}
+func ResolveAccountDirectory(path string) (string, error) {
+	return internalmanagement.ResolveAccountDirectory(path)
+}
+
+var ErrPoolKeyRemoved = internalmanagement.ErrPoolKeyRemoved

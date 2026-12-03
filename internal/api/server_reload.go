@@ -43,6 +43,10 @@ func (s *Server) UpdateClientsContext(ctx context.Context, cfg *config.Config) b
 	if s == nil || cfg == nil {
 		return false
 	}
+	if err := cfg.ValidateNodeEdition(); err != nil {
+		log.WithError(err).Error("configuration rejected")
+		return false
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

@@ -9,6 +9,8 @@ import internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 type SDKConfig = internalconfig.SDKConfig
 
 type Config = internalconfig.Config
+type ConsoleNodeConfig = internalconfig.ConsoleNodeConfig
+type ConsoleEgressProfile = internalconfig.ConsoleEgressProfile
 type AccessIsolation = internalconfig.AccessIsolation
 type AccountPool = internalconfig.AccountPool
 type PoolEgress = internalconfig.PoolEgress

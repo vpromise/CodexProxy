@@ -44,9 +44,10 @@ type Server struct {
 	server *http.Server
 
 	// startStopMu guards listener publication and HTTP/TLS initialization against Stop.
-	startStopMu   sync.Mutex
-	stopped       bool
-	consoleServer *http.Server
+	startStopMu    sync.Mutex
+	stopped        bool
+	controlServer  *http.Server
+	controlFactory ControlServerFactory
 
 	// muxBaseListener is the shared TCP listener used to serve both HTTP and Redis protocol traffic.
 	muxBaseListener net.Listener
@@ -174,6 +175,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 
 	// Create server instance
 	s := &Server{
+		controlFactory:      optionState.controlServer,
 		engine:              engine,
 		handlers:            handlers.NewBaseAPIHandlers(effectiveSDKConfig(cfg), authManager),
 		cfg:                 cfg,
@@ -290,14 +292,26 @@ func (s *Server) Start() error {
 	}
 
 	cfgControl := s.configSnapshot()
-	control, errControl := s.mgmt.NewConsoleNodeServer(cfgControl)
-	if errControl != nil {
-		return fmt.Errorf("console node startup failed: %w", errControl)
+	if err := cfgControl.ValidateNodeEdition(); err != nil {
+		return err
+	}
+	var control *http.Server
+	if s.controlFactory != nil {
+		var err error
+		control, err = s.controlFactory(s.mgmt, cfgControl)
+		if err != nil {
+			return fmt.Errorf("control server startup failed: %w", err)
+		}
+	} else if cfgControl != nil && cfgControl.ConsoleNode.Enabled {
+		return errors.New("enabled control server requires a listener factory")
 	}
 	if control != nil {
+		if control.TLSConfig == nil || control.Handler == nil {
+			return errors.New("control server requires explicit TLS and handler")
+		}
 		controlListener, errListen := net.Listen("tcp", control.Addr)
 		if errListen != nil {
-			return fmt.Errorf("console node listener: %w", errListen)
+			return fmt.Errorf("control listener: %w", errListen)
 		}
 		s.startStopMu.Lock()
 		if s.stopped {
@@ -305,13 +319,13 @@ func (s *Server) Start() error {
 			_ = controlListener.Close()
 			return nil
 		}
-		s.consoleServer = control
+		s.controlServer = control
 		s.startStopMu.Unlock()
 		defer control.Close()
 		defer controlListener.Close()
 		go func() {
-			if err := managementHandlers.ServeConsoleNode(control, controlListener); err != nil && !errors.Is(err, net.ErrClosed) {
-				log.WithError(err).Error("console node listener stopped")
+			if err := control.Serve(tls.NewListener(controlListener, control.TLSConfig)); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, http.ErrServerClosed) {
+				log.WithError(err).Error("control listener stopped")
 			}
 		}()
 	}
@@ -440,7 +454,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.stopped = true
 	httpListener := s.muxHTTPListener
 	baseListener := s.muxBaseListener
-	control := s.consoleServer
+	control := s.controlServer
 	s.startStopMu.Unlock()
 
 	if httpListener != nil {

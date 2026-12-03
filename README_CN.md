@@ -4,6 +4,8 @@
 
 CodexProxy 是 [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) 的精简 fork。它继续提供 OpenAI、Codex 和 Claude 兼容 API，但原生上游只保留 Codex 与 Claude。
 
+本仓库构建独立部署版，保留本地管理页面和管理 API。旧配置启用了 `console-node.enabled` 时，请使用受管节点程序。独立版会拒绝使用绑定到受管节点的凭据。
+
 ## 支持范围
 
 | 上游 | 凭据方式 | 下游接口 |

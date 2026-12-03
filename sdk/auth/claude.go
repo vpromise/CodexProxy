@@ -230,3 +230,10 @@ waitForCallback:
 		Metadata: metadata,
 	}, nil
 }
+
+// ClaudeMetadataString reads a field with the same synchronization as the runtime.
+func ClaudeMetadataString(metadata *map[string]any, key string) string {
+	return claude.ReadMetadataString(metadata, key)
+}
+
+const ClaudeProfileURL = claude.ProfileURL

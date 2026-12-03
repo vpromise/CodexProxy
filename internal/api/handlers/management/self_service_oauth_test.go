@@ -425,3 +425,40 @@ func TestSelfServiceOAuthFailureAndRejectionNeverActivateCredentials(t *testing.
 		t.Fatal("rejected credential accepted")
 	}
 }
+
+func TestForeignManagedEnrollmentPreserved(t *testing.T) {
+	h := intakeTestHandler(t)
+	for _, tc := range []struct {
+		name, status, body string
+		handler            gin.HandlerFunc
+		code               int
+	}{
+		{"expired_exchange", "exchanging", "", h.GetSelfServiceOAuth, 503},
+		{"resume", "authorizing", `{"consent":true}`, h.StartSelfServiceOAuth, 503},
+		{"complete", "authorizing", `{"callback":"code#old"}`, h.CompleteSelfServiceOAuth, 503},
+		{"approve", "pending", "", h.AcceptSelfServiceOAuth, 503},
+		{"revoke", "pending", "", h.RejectSelfServiceOAuth, 503},
+		{"delete", "rejected", "", h.DeleteSelfServiceOAuth, 404},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token, r, dir := intakeInvite(t, h, "claude")
+			r.Status = tc.status
+			r.Console = &coreauth.ConsoleBinding{NodeID: "prior-owner", InstanceID: strings.Repeat("a", 32), ProfileID: "one", ProfileVersion: "1", ProxyURL: "direct-ip://127.0.0.1"}
+			if err := selfServiceWrite(dir, r); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, r.ID+".json")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := intakeRequest(t, tc.handler, token, tc.body, r.ID); w.Code != tc.code {
+				t.Fatalf("status %d, want %d", w.Code, tc.code)
+			}
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatal("foreign record changed")
+			}
+		})
+	}
+}

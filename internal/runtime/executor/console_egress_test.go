@@ -2,16 +2,17 @@ package executor
 
 import (
 	"context"
-	"github.com/gorilla/websocket"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
-	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gorilla/websocket"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
-func TestConsoleWebsocketUsesBoundSourceAndRejectsStaleOwner(t *testing.T) {
+func TestStandaloneWebsocketRejectsManagedCredentials(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.RemoteAddr, "127.0.0.1:") {
 			t.Errorf("source %s", r.RemoteAddr)
@@ -29,14 +30,12 @@ func TestConsoleWebsocketUsesBoundSourceAndRejectsStaleOwner(t *testing.T) {
 	if dialer.Proxy != nil {
 		t.Fatal("environment proxy retained")
 	}
-	conn, _, e := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
-	if e != nil {
-		t.Fatal(e)
+	if _, _, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil); err == nil {
+		t.Fatal("standalone dialed a managed credential")
 	}
-	conn.Close()
 	cfg.ConsoleNode.InstanceID = "other"
 	dialer = newProxyAwareWebsocketDialer(cfg, a)
-	if _, _, e = dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil); e == nil {
+	if _, _, e := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil); e == nil {
 		t.Fatal("stale owner sent websocket")
 	}
 }

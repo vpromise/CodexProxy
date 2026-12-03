@@ -86,6 +86,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 		return nil, fmt.Errorf("failed to parse config file: %w", err)
 	}
 
+	if err := cfg.ValidateNodeEdition(); err != nil {
+		return nil, err
+	}
 	cfg.CredentialConcurrency = cfg.CredentialConcurrency.WithDefaults()
 	if errValidate := cfg.ValidateAccessIsolation(); errValidate != nil {
 		return nil, errValidate

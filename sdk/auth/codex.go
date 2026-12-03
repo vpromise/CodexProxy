@@ -196,3 +196,21 @@ waitForCallback:
 
 	return a.buildAuthRecord(authSvc, authBundle)
 }
+
+// OAuthPrincipal returns the stable provider subject from locally stored OAuth metadata.
+func OAuthPrincipal(meta map[string]any, provider string) string {
+	if provider == "claude" {
+		s, _ := meta["account_uuid"].(string)
+		return strings.TrimSpace(s)
+	}
+	// AccountID is a workspace identity, not a global person identity.
+	token, _ := meta["id_token"].(string)
+	if claims, err := codex.ParseJWTToken(token); err == nil {
+		for _, s := range []string{claims.CodexAuthInfo.UserID, claims.CodexAuthInfo.ChatgptUserID, claims.Sub} {
+			if strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}

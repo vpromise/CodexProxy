@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"path/filepath"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	management "github.com/router-for-me/CLIProxyAPI/v7/internal/api/handlers/management"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/pluginhost"
@@ -13,7 +15,18 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
 
+// ControlServerFactory builds an optional TLS server on its own listener.
+type ControlServerFactory func(*management.Handler, *config.Config) (*http.Server, error)
+
+// WithControlServer registers a separate TLS control listener for the service lifetime.
+func WithControlServer(factory ControlServerFactory) ServerOption {
+	return func(c *serverOptionConfig) {
+		c.controlServer = factory
+	}
+}
+
 type serverOptionConfig struct {
+	controlServer         ControlServerFactory
 	extraMiddleware       []gin.HandlerFunc
 	engineConfigurator    func(*gin.Engine)
 	routerConfigurator    func(*gin.Engine, *handlers.BaseAPIHandler, *config.Config)

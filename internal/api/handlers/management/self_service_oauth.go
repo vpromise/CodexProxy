@@ -66,7 +66,7 @@ func selfServicePublicResponse(c *gin.Context, r *selfServiceRecord) {
 }
 
 // This bearer authorizes only this enrollment, never management or inference.
-func selfServicePublicRecord(c *gin.Context, dir string) (*selfServiceRecord, bool) {
+func (h *Handler) selfServicePublicRecord(c *gin.Context, dir string) (*selfServiceRecord, bool) {
 	selfServiceHeaders(c)
 	if origin := c.GetHeader("Origin"); origin != "" {
 		parsed, err := url.Parse(origin)
@@ -86,7 +86,21 @@ func selfServicePublicRecord(c *gin.Context, dir string) (*selfServiceRecord, bo
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invitation unavailable"})
 		return nil, false
 	}
+	if !h.authorizeEnrollmentOwner(c, record) {
+		return nil, false
+	}
 	return record, true
+}
+
+// A managed record may be resumed only by the configured owner, including after a restart.
+func (h *Handler) authorizeEnrollmentOwner(c *gin.Context, r *selfServiceRecord) bool {
+	if r.Console != nil {
+		if _, err := h.selfServiceRecordConfig(r); err != nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Handler) ListSelfServiceOAuth(c *gin.Context) {
@@ -171,7 +185,7 @@ func (h *Handler) GetSelfServiceOAuth(c *gin.Context) {
 		c.Status(503)
 		return
 	}
-	record, ok := selfServicePublicRecord(c, dir)
+	record, ok := h.selfServicePublicRecord(c, dir)
 	if !ok {
 		return
 	}
@@ -206,7 +220,7 @@ func (h *Handler) StartSelfServiceOAuth(c *gin.Context) {
 		c.Status(503)
 		return
 	}
-	record, ok := selfServicePublicRecord(c, dir)
+	record, ok := h.selfServicePublicRecord(c, dir)
 	if !ok {
 		return
 	}
@@ -250,7 +264,7 @@ func (h *Handler) CompleteSelfServiceOAuth(c *gin.Context) {
 		c.Status(503)
 		return
 	}
-	record, ok := selfServicePublicRecord(c, dir)
+	record, ok := h.selfServicePublicRecord(c, dir)
 	if !ok {
 		selfServiceMu.Unlock()
 		return
@@ -266,18 +280,15 @@ func (h *Handler) CompleteSelfServiceOAuth(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid callback or state"})
 		return
 	}
-	record.Status = "exchanging"
-	record.ExchangeAt = time.Now()
-	if err = selfServiceWrite(dir, record); err != nil {
+	cfg, cfgErr := h.selfServiceRecordConfig(record)
+	if cfgErr != nil {
 		selfServiceMu.Unlock()
 		c.Status(503)
 		return
 	}
-	cfg, cfgErr := h.selfServiceRecordConfig(record)
-	if cfgErr != nil {
-		record.Status = "failed"
-		record.clearFlow()
-		_ = selfServiceWrite(dir, record)
+	record.Status = "exchanging"
+	record.ExchangeAt = time.Now()
+	if err = selfServiceWrite(dir, record); err != nil {
 		selfServiceMu.Unlock()
 		c.Status(503)
 		return
@@ -302,6 +313,9 @@ func (h *Handler) CompleteSelfServiceOAuth(c *gin.Context) {
 	// Revocation during an in-flight exchange always wins.
 	if current.Status != "exchanging" {
 		c.JSON(409, gin.H{"error": "authorization closed"})
+		return
+	}
+	if !h.authorizeEnrollmentOwner(c, current) {
 		return
 	}
 	current.clearFlow()
@@ -345,6 +359,9 @@ func (h *Handler) RejectSelfServiceOAuth(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "record not found"})
 		return
 	}
+	if !h.authorizeEnrollmentOwner(c, record) {
+		return
+	}
 	if record.Status == "accepted" || record.Status == "importing" {
 		c.JSON(409, gin.H{"error": "already imported or import in progress"})
 		return
@@ -372,7 +389,13 @@ func (h *Handler) DeleteSelfServiceOAuth(c *gin.Context) {
 		c.JSON(503, gin.H{"error": "intake storage unavailable"})
 		return
 	}
-	deleteSelfServiceInvitation(c, dir, nil)
+	deleteSelfServiceInvitation(c, dir, func(r *selfServiceRecord) bool {
+		if r.Console == nil {
+			return true
+		}
+		_, err := h.selfServiceRecordConfig(r)
+		return err == nil
+	})
 }
 
 func deleteSelfServiceInvitation(c *gin.Context, dir string, owns func(*selfServiceRecord) bool) {
@@ -462,6 +485,9 @@ func (h *Handler) AcceptSelfServiceOAuth(c *gin.Context) {
 	record, err := selfServiceRead(dir, c.Param("id"))
 	if err != nil {
 		c.JSON(404, gin.H{"error": "record not found"})
+		return
+	}
+	if !h.authorizeEnrollmentOwner(c, record) {
 		return
 	}
 	if record.Status == "accepted" {

@@ -1,5 +1,21 @@
 package config
 
+import (
+	"errors"
+	"sync/atomic"
+)
+
+// The process selects its edition before reading configuration or starting workers.
+var managedNodesEnabled atomic.Bool
+
+func EnableManagedNodes() { managedNodesEnabled.Store(true) }
+func (cfg *Config) ValidateNodeEdition() error {
+	if cfg != nil && cfg.ConsoleNode.Enabled && !managedNodesEnabled.Load() {
+		return errors.New("console-node.enabled requires the managed node executable")
+	}
+	return nil
+}
+
 // ConsoleNodeConfig enables the private control Interface without exposing management keys.
 // Identity, TLS and egress changes require a restart. Existing accounts are unaffected.
 type ConsoleNodeConfig struct {

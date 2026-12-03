@@ -4,6 +4,8 @@ English | [中文](README_CN.md)
 
 CodexProxy is a focused fork of [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI). It exposes OpenAI, Codex, and Claude-compatible APIs while limiting native upstream integrations to Codex and Claude.
 
+This repository builds the standalone distribution with the local management UI and API. An existing configuration with `console-node.enabled: true` requires the managed node executable. The standalone distribution refuses credentials bound to a managed node.
+
 ## Supported scope
 
 | Upstream | Access methods | Downstream APIs |
