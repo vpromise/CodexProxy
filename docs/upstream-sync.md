@@ -14,7 +14,7 @@ For a validated batch, identify the full public implementation SHA reachable fro
 
 The quota cards now show Claude Pro, Max and Ultra and Codex Pro 100, Pro 200 and Pro 500. Claude profile rate tiers distinguish the two higher personal plans. A shared Max flag alone leaves the tier unconfirmed. Active organization plans take precedence. Sources include [Claude pricing](https://claude.com/pricing), [the Codex status labels](https://github.com/openai/codex/blob/1b8b5560bc2892be957af68878033219b46c9b7a/codex-rs/tui/src/status/helpers.rs#L202-L209) and the [upstream management panel](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/tree/v1.29.4).
 
-All 374 management tests, frontend lint, type checking, the reproducible embedded asset, Go vet and the standalone build passed. Go tests ran on macOS with the two Linux loopback binding cases verified separately in an isolated Linux ARM64 guest. This change affects the management UI and leaves the CPA release review checkpoint at its existing boundary.
+All 375 management tests, frontend lint, type checking, the reproducible embedded asset, Go vet and the standalone build passed. Go tests ran on macOS with the two Linux loopback binding cases verified separately in an isolated Linux ARM64 guest. This change affects the management UI and leaves the CPA release review checkpoint at its existing boundary.
 
 ## Native Messages integration verification - 2026-12-03
 

@@ -34,6 +34,17 @@ beforeAll(async () => {
   await i18n.changeLanguage('en');
 });
 
+test('keeps provider plan names consistent across bundled languages', () => {
+  for (const locale of Object.keys(i18n.options.resources ?? {})) {
+    const labels = (provider: string, keys: string[]) =>
+      keys.map((key) => i18n.getResource(locale, 'translation', provider + '_quota.plan_' + key));
+    expect(labels('claude', ['free', 'pro', 'max', 'ultra', 'team', 'enterprise'])).toEqual([
+      'Free', 'Pro', 'Max', 'Ultra', 'Team', 'Enterprise',
+    ]);
+    expect(labels('codex', ['prolite', 'pro', 'promax'])).toEqual(['Pro 100', 'Pro 200', 'Pro 500']);
+  }
+});
+
 describe('CodexQuotaBody', () => {
   test('renders official personal Pro plan names', () => {
     for (const [planType, label] of [['prolite', 'Pro 100'], ['pro', 'Pro 200'], ['promax', 'Pro 500'], ['pro_lite', 'Pro 100'], ['pro-max', 'Pro 500']]) {
