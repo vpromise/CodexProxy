@@ -23,8 +23,9 @@ const DefaultTransportCacheCapacity = 64
 // URL) with pointer identity (a base transport supplied by the caller) without the
 // cache retaining either beyond the LRU window.
 type TransportCache[K comparable] struct {
-	mu       sync.Mutex
-	capacity int
+	mu         sync.Mutex
+	capacity   int
+	generation uint64 // Purge invalidates builders that started against the previous contents.
 	// order keeps the most recently used entry at the front.
 	order *list.List
 	items map[K]*list.Element
@@ -48,12 +49,9 @@ func NewTransportCache[K comparable](capacity int) *TransportCache[K] {
 	}
 }
 
-// Get returns the transport cached under key, calling build on the first use of
-// that key. Concurrent callers observe the same instance.
-//
-// A build error is propagated without being cached, so a later call can retry and
-// a failed lookup never occupies a cache slot. build must not call back into the
-// same cache.
+// Get returns the cached transport or builds outside the cache lock. Concurrent
+// misses can build the same key; callers share the first transport inserted.
+// A failed build does not occupy a slot.
 func (c *TransportCache[K]) Get(key K, build func() (*http.Transport, error)) (*http.Transport, error) {
 	if c == nil {
 		return nil, errors.New("transport cache: nil cache")
@@ -63,12 +61,14 @@ func (c *TransportCache[K]) Get(key K, build func() (*http.Transport, error)) (*
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	if element, ok := c.items[key]; ok {
 		c.order.MoveToFront(element)
-		return element.Value.(*transportCacheEntry[K]).transport, nil
+		transport := element.Value.(*transportCacheEntry[K]).transport
+		c.mu.Unlock()
+		return transport, nil
 	}
+	generation := c.generation
+	c.mu.Unlock()
 
 	transport, errBuild := build()
 	if errBuild != nil {
@@ -78,8 +78,24 @@ func (c *TransportCache[K]) Get(key K, build func() (*http.Transport, error)) (*
 		return nil, errors.New("transport cache: build returned no transport")
 	}
 
+	c.mu.Lock()
+	if element, ok := c.items[key]; ok {
+		c.order.MoveToFront(element)
+		winner := element.Value.(*transportCacheEntry[K]).transport
+		c.mu.Unlock()
+		if transport != winner {
+			transport.CloseIdleConnections()
+		}
+		return winner, nil
+	}
+	if generation != c.generation {
+		c.mu.Unlock()
+		transport.CloseIdleConnections()
+		return transport, nil
+	}
 	c.items[key] = c.order.PushFront(&transportCacheEntry[K]{key: key, transport: transport})
 	c.evictLocked()
+	c.mu.Unlock()
 	return transport, nil
 }
 
@@ -120,6 +136,7 @@ func (c *TransportCache[K]) Purge() {
 	for element := c.order.Front(); element != nil; element = element.Next() {
 		element.Value.(*transportCacheEntry[K]).transport.CloseIdleConnections()
 	}
+	c.generation++
 	c.order.Init()
 	c.items = make(map[K]*list.Element, c.capacity)
 }

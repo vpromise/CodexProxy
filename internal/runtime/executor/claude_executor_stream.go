@@ -269,7 +269,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	callerOwnedCache := blockCacheSingleTurn && !cloaked
 	if !nativeWire && !uncachedSingleTurn && !preserveNativePrefix && !callerOwnedCache {
 		ownsCacheControl := shouldEnsureCacheControl(body, cloaked, nativePassthrough)
-		body = prepareClaudeCacheControlForUpstream(body, incomingHeaders, ownsCacheControl, fp.ProfileClaudeCodeCLI, isProbeOrHelper)
+		body = prepareClaudeCacheControlForUpstream(body, nativeThinkingWire, incomingHeaders, ownsCacheControl, fp.ProfileClaudeCodeCLI, isProbeOrHelper)
 	}
 
 	// Extract betas from body and convert to header

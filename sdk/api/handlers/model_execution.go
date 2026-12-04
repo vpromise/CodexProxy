@@ -235,6 +235,11 @@ func addModelExecutionSourceMetadata(meta map[string]any, internalSource bool) {
 
 func prepareModelExecutionStream(ctx context.Context, dataChan <-chan []byte, errChan <-chan *interfaces.ErrorMessage) (<-chan ModelExecutionChunk, *interfaces.ErrorMessage) {
 	pending, nextDataChan, nextErrChan, errMsg := receiveInitialModelExecutionChunk(ctx, dataChan, errChan)
+	// A ready data/error channel can win the select at the same time the
+	// caller cancels. Do not commit a successful stream in that case.
+	if ctx != nil && ctx.Err() != nil {
+		return nil, executionErrorMessage(ctx.Err())
+	}
 	if errMsg != nil {
 		return nil, errMsg
 	}
@@ -244,6 +249,9 @@ func prepareModelExecutionStream(ctx context.Context, dataChan <-chan []byte, er
 func receiveInitialModelExecutionChunk(ctx context.Context, dataChan <-chan []byte, errChan <-chan *interfaces.ErrorMessage) ([]ModelExecutionChunk, <-chan []byte, <-chan *interfaces.ErrorMessage, *interfaces.ErrorMessage) {
 	var done <-chan struct{}
 	if ctx != nil {
+		if errCtx := ctx.Err(); errCtx != nil {
+			return nil, dataChan, errChan, executionErrorMessage(errCtx)
+		}
 		done = ctx.Done()
 	}
 	for dataChan != nil || errChan != nil {

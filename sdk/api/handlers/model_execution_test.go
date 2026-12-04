@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -706,5 +707,35 @@ func TestProvidersForExecutionForcedCodexUsesCodexProvider(t *testing.T) {
 	}
 	if model != "agents/test-agent" {
 		t.Fatalf("model = %q, want agents/test-agent", model)
+	}
+}
+
+func TestModelExecutionCancellationBeforeFirstChunk(t *testing.T) {
+	for _, deadline := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(context.Background())
+		wantCode, cause := 499, context.Canceled
+		if deadline {
+			cancel()
+			ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+			wantCode, cause = http.StatusGatewayTimeout, context.DeadlineExceeded
+		}
+		cancel()
+		for _, state := range []string{"open", "closed", "data", "error"} {
+			data := make(chan []byte, 1)
+			errs := make(chan *interfaces.ErrorMessage, 1)
+			switch state {
+			case "closed":
+				close(data)
+				close(errs)
+			case "data":
+				data <- []byte("ready")
+			case "error":
+				errs <- &interfaces.ErrorMessage{StatusCode: 503, Error: errors.New("ready")}
+			}
+			chunks, msg := prepareModelExecutionStream(ctx, data, errs)
+			if chunks != nil || msg == nil || msg.StatusCode != wantCode || !errors.Is(msg.Error, cause) {
+				t.Errorf("state=%s cause=%v: chunks=%v error=%+v", state, cause, chunks != nil, msg)
+			}
+		}
 	}
 }

@@ -130,6 +130,17 @@ func syncCredentialDirectory(dir string, syncFile func(*os.File) error) error {
 // Resolve leaf symlinks so the replacement updates the file they point to.
 func atomicWriteDestination(path string) (string, os.FileInfo, error) {
 	for range 40 {
+		// Split before resolving: cleaning "alias/../file" first can select a
+		// different parent when alias is itself a directory symlink.
+		dir, name := filepath.Split(path)
+		if dir == "" {
+			dir = "."
+		}
+		parent, errParent := filepath.EvalSymlinks(dir)
+		if errParent != nil {
+			return "", nil, errParent
+		}
+		path = filepath.Join(parent, name)
 		info, errStat := os.Lstat(path)
 		if os.IsNotExist(errStat) {
 			return path, nil, nil
@@ -152,11 +163,7 @@ func atomicWriteDestination(path string) (string, os.FileInfo, error) {
 			path = link
 			continue
 		}
-		parent, errParent := filepath.EvalSymlinks(filepath.Dir(path))
-		if errParent != nil {
-			return "", nil, errParent
-		}
-		path = filepath.Join(parent, link)
+		path = parent + string(filepath.Separator) + link
 	}
 	return "", nil, fmt.Errorf("too many credential symlinks")
 }

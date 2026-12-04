@@ -147,3 +147,44 @@ func checkCredentialBytes(t *testing.T, path, want string) {
 		t.Fatalf("unexpected contents for %s: size=%d, error=%v", filepath.Base(path), len(got), errRead)
 	}
 }
+
+func TestAtomicCredentialLinkTraversal(t *testing.T) {
+	for _, existing := range []bool{false, true} {
+		name := "missing"
+		if existing {
+			name = "existing"
+		}
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, "real", "nested"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join("real", "nested"), filepath.Join(root, "alias")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+			path := filepath.Join(root, "account.json")
+			if err := os.Symlink("alias"+string(os.PathSeparator)+".."+string(os.PathSeparator)+"record.json", path); err != nil {
+				t.Fatal(err)
+			}
+			neighbor, target := filepath.Join(root, "record.json"), filepath.Join(root, "real", "record.json")
+			if err := os.WriteFile(neighbor, []byte("neighbor"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if existing {
+				if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			replaced, err := WritePrivateFileAtomic(path, []byte("new"), existing)
+			if err != nil || !replaced {
+				t.Fatalf("replace = %v, %v", replaced, err)
+			}
+			for file, want := range map[string]string{path: "new", target: "new", neighbor: "neighbor"} {
+				got, err := os.ReadFile(file)
+				if err != nil || string(got) != want {
+					t.Errorf("%s = %q, %v; want %q", file, got, err, want)
+				}
+			}
+		})
+	}
+}

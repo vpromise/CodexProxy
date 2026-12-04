@@ -744,3 +744,34 @@ func TestClaudeExecutorCloakedRollingCacheBreakpointAdvances(t *testing.T) {
 		t.Fatalf("cache_control count = %d, want at most 4: %s", total, longBody)
 	}
 }
+
+func TestClaudeExplicitShortCacheDoesNotPromoteOtherBreakpoints(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, tc := range []struct {
+			name, control string
+			wantLong      bool
+		}{
+			{"short", `,"cache_control":{"type":"ephemeral","ttl":"5m"}`, false},
+			{"long", `,"cache_control":{"type":"ephemeral","ttl":"1h"}`, true},
+			{"default", "", true},
+			{"mixed", `,"cache_control":{"type":"ephemeral","ttl":"1h"}},{"type":"text","text":"new","cache_control":{"type":"ephemeral","ttl":"5m"}`, true},
+		} {
+			t.Run(fmt.Sprintf("%s/stream=%v", tc.name, stream), func(t *testing.T) {
+				payload := []byte(fmt.Sprintf(`{"model":"claude-sonnet-4-5","max_tokens":40,"stream":%t,"system":[{"type":"text","text":"shared context"%s}],"messages":[{"role":"user","content":"one"},{"role":"assistant","content":"two"},{"role":"user","content":"three"}]}`, stream, tc.control))
+				auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "sk-ant-oat-cache-fixture", "cloak_mode": "always"}, Metadata: claudeOAuthTestMetadata()}
+				got := captureClaudeMessagesRequest(t, &config.Config{}, auth, payload, stream)
+				count, long := 0, false
+				forEachClaudeCacheControlBlock(got, func(_ string, block gjson.Result) {
+					cc := block.Get("cache_control")
+					if isValidTopClaudeCacheControl(cc) {
+						count++
+						long = long || cc.Get("ttl").String() == "1h"
+					}
+				})
+				if count == 0 || count > 4 || long != tc.wantLong {
+					t.Errorf("%d breakpoints, hourly=%v, want hourly=%v", count, long, tc.wantLong)
+				}
+			})
+		}
+	}
+}

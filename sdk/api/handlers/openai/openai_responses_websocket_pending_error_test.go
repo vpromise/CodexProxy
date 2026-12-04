@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -124,5 +125,26 @@ func TestForwardResponsesWebsocketPreservesPendingErrorOnClose(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestForwardResponsesWebsocketCanceledCloseHasNoSyntheticTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 64 {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/responses", nil)
+		data := make(chan []byte)
+		close(data)
+		h := &OpenAIResponsesAPIHandler{BaseAPIHandler: &handlers.BaseAPIHandler{}}
+		var canceled any
+		_, _, _, reported, err := h.forwardResponsesWebsocket(c, nil, func(values ...interface{}) {
+			if len(values) > 0 {
+				canceled = values[0]
+			}
+		}, data, nil, nil, "cancel-test", responsesWebsocketForwardOptions{suppressError: func(*interfaces.ErrorMessage) bool { return true }})
+		if reported != nil || !errors.Is(err, context.Canceled) || canceled != context.Canceled {
+			t.Fatalf("canceled close returned error=%v reported=%v cancel=%v", err, reported, canceled)
+		}
 	}
 }

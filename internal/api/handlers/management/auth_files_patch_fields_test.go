@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -711,5 +713,60 @@ func TestPatchAuthFileFields_ClearsPlanTypeWhenRemoved(t *testing.T) {
 	}
 	if _, exists := auth.Attributes["plan_type"]; exists {
 		t.Fatalf("expected plan_type attribute to be deleted after clearing plan_type, got %q", auth.Attributes["plan_type"])
+	}
+}
+
+func TestSetSourceAuthFileDisabledReplacesSymlinkTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, strings.Repeat("a", 240)+".json")
+	const original = `{"type":"plugin","version":1,"disabled":false}`
+	if err := os.WriteFile(target, []byte(original), 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "source.json")
+	if err := os.Symlink(filepath.Base(target), link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	before, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open *os.File
+	if runtime.GOOS != "windows" {
+		open, err = os.Open(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer open.Close()
+	}
+	if err := setSourceAuthFileDisabled(link, true); err != nil {
+		t.Fatal(err)
+	}
+	if open != nil {
+		old, err := io.ReadAll(open)
+		if err != nil || string(old) != original {
+			t.Fatalf("already open reader saw %q, %v", old, err)
+		}
+	}
+	newData, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(newData, &got); err != nil || got["disabled"] != true || got["version"] != float64(1) {
+		t.Fatalf("new source = %s, %v", newData, err)
+	}
+	if to, err := os.Readlink(link); err != nil || to != filepath.Base(target) {
+		t.Fatalf("link now points to %q, %v", to, err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, info) {
+		t.Error("update did not replace the target")
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Errorf("target mode = %v", info.Mode().Perm())
 	}
 }

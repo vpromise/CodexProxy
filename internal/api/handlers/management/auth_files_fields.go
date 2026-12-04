@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -188,9 +189,22 @@ func setSourceAuthFileDisabled(path string, disabled bool) error {
 	if path == "" {
 		return fmt.Errorf("source auth path is empty")
 	}
-	data, errRead := os.ReadFile(path)
+	file, errOpen := os.Open(path)
+	if errOpen != nil {
+		return errOpen
+	}
+	observed, errStat := file.Stat()
+	if errStat != nil {
+		_ = file.Close()
+		return errStat
+	}
+	data, errRead := io.ReadAll(file)
+	errClose := file.Close()
 	if errRead != nil {
 		return errRead
+	}
+	if errClose != nil {
+		return errClose
 	}
 	metadata := make(map[string]any)
 	if len(bytes.TrimSpace(data)) > 0 {
@@ -207,7 +221,7 @@ func setSourceAuthFileDisabled(path string, disabled bool) error {
 	if errMarshal != nil {
 		return fmt.Errorf("marshal auth file: %w", errMarshal)
 	}
-	if errWrite := fileperm.WritePrivateFile(path, raw); errWrite != nil {
+	if _, errWrite := fileperm.WritePrivateFileAtomicIfCurrent(path, raw, observed); errWrite != nil {
 		return errWrite
 	}
 	return nil

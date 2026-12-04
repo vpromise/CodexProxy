@@ -267,7 +267,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	callerOwnedCache := blockCacheSingleTurn && !cloaked
 	if !nativeWire && !uncachedSingleTurn && !preserveNativePrefix && !callerOwnedCache {
 		ownsCacheControl := shouldEnsureCacheControl(body, cloaked, nativePassthrough)
-		body = prepareClaudeCacheControlForUpstream(body, incomingHeaders, ownsCacheControl, fp.ProfileClaudeCodeCLI, isProbeOrHelper)
+		body = prepareClaudeCacheControlForUpstream(body, nativeThinkingWire, incomingHeaders, ownsCacheControl, fp.ProfileClaudeCodeCLI, isProbeOrHelper)
 	}
 	// Payload rules and other request processing may rewrite stream. Keep the
 	// upstream body, transport headers, and response parser on one authority.

@@ -1838,7 +1838,29 @@ func shouldEnsureCacheControl(payload []byte, cloaked, confirmedClaudeCode bool)
 	return !confirmedClaudeCode && (cloaked || countCacheControls(payload) == 0)
 }
 
-func prepareClaudeCacheControlForUpstream(body []byte, incomingHeaders http.Header, ownsCacheControl, profileCLI, isProbeOrHelper bool) []byte {
+// claudeCallerUsesOnlyShortCache checks the caller's translated breakpoints
+// before system relocation or the four-breakpoint limit can remove them.
+func claudeCallerUsesOnlyShortCache(body []byte) bool {
+	if !bytes.Contains(body, []byte("5m")) && !bytes.Contains(body, []byte(`\u`)) {
+		return false
+	}
+	var short, long bool
+	forEachClaudeCacheControlBlock(body, func(_ string, block gjson.Result) {
+		cc := block.Get("cache_control")
+		if !isValidTopClaudeCacheControl(cc) {
+			return
+		}
+		switch cc.Get("ttl").String() {
+		case "5m":
+			short = true
+		case "1h":
+			long = true
+		}
+	})
+	return short && !long
+}
+
+func prepareClaudeCacheControlForUpstream(body, callerBody []byte, incomingHeaders http.Header, ownsCacheControl, profileCLI, isProbeOrHelper bool) []byte {
 	if ownsCacheControl {
 		body = ensureCacheControl(body)
 	}
@@ -1848,7 +1870,7 @@ func prepareClaudeCacheControlForUpstream(body []byte, incomingHeaders http.Head
 	// breakpoints. Probes and subagents without an explicit 1h opt-in use 5m.
 	isSubagent := helps.IsClaudeSubagentRequest(incomingHeaders, body)
 	subagent1h := isSubagent && helps.ClaudeSubagentRequests1h(incomingHeaders, body)
-	if ownsCacheControl && profileCLI && (!isSubagent || subagent1h) && !isProbeOrHelper {
+	if ownsCacheControl && profileCLI && (!isSubagent || subagent1h) && !isProbeOrHelper && !claudeCallerUsesOnlyShortCache(callerBody) {
 		body = upgradeClaudeCacheControlTTL(body, claudeCacheControlTTL1h)
 	} else if isProbeOrHelper || (isSubagent && !subagent1h) {
 		body = stripClaudeCacheControlTTL(body)

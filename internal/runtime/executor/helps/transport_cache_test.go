@@ -2,9 +2,13 @@ package helps
 
 import (
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 )
 
 type cacheKey struct {
@@ -168,5 +172,151 @@ func TestNewTransportCacheDefaultsCapacity(t *testing.T) {
 		if cache.capacity != DefaultTransportCacheCapacity {
 			t.Fatalf("NewTransportCache(%d).capacity = %d, want %d", capacity, cache.capacity, DefaultTransportCacheCapacity)
 		}
+	}
+}
+
+func TestTransportCacheSlowBuildAllowsLookupAndPurge(t *testing.T) {
+	cache := NewTransportCache[string](2)
+	hot := &http.Transport{}
+	if _, err := cache.Get("hot", func() (*http.Transport, error) { return hot, nil }); err != nil {
+		t.Fatal(err)
+	}
+	started, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var unblock sync.Once
+	resume := func() { unblock.Do(func() { close(release) }) }
+	t.Cleanup(func() { resume(); <-done })
+	go func() {
+		defer close(done)
+		_, _ = cache.Get("slow", func() (*http.Transport, error) { close(started); <-release; return &http.Transport{}, nil })
+	}()
+	<-started
+	result := make(chan error, 1)
+	go func() {
+		tpt, err := cache.Get("hot", func() (*http.Transport, error) { return nil, errors.New("rebuilt a hot key") })
+		if err == nil && tpt != hot {
+			err = errors.New("unexpected transport for hot key")
+		}
+		cache.Purge()
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("unrelated lookup and purge blocked behind a transport builder")
+	}
+	resume()
+	<-done
+	if n := cache.Len(); n != 0 {
+		t.Fatalf("pre-purge build repopulated the cache: %d entries", n)
+	}
+}
+
+func TestTransportCacheGetDoubleCheckReturnsWinnerAndClosesDuplicate(t *testing.T) {
+	cache := NewTransportCache[cacheKey](4)
+	key := cacheKey{"auth-race", ""}
+
+	idleCh := make(chan struct{})
+	closedCh := make(chan struct{})
+	var idleOnce sync.Once
+	var closedOnce sync.Once
+
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateIdle:
+			idleOnce.Do(func() { close(idleCh) })
+		case http.StateClosed:
+			closedOnce.Do(func() { close(closedCh) })
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	buildEntered := make(chan struct{})
+	releaseBuild := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseBuild) }) }
+
+	dupTransport := &http.Transport{}
+	defer dupTransport.CloseIdleConnections()
+
+	slowDone := make(chan struct{})
+	var slowGot *http.Transport
+	var errSlow error
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(slowDone)
+		slowGot, errSlow = cache.Get(key, func() (*http.Transport, error) {
+			client := &http.Client{Transport: dupTransport}
+			resp, errReq := client.Get(srv.URL)
+			if errReq != nil {
+				return nil, errReq
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			if errClose := resp.Body.Close(); errClose != nil {
+				return nil, errClose
+			}
+			<-idleCh
+			close(buildEntered)
+			<-releaseBuild
+			return dupTransport, nil
+		})
+	}()
+	defer func() {
+		release()
+		wg.Wait()
+	}()
+
+	select {
+	case <-buildEntered:
+	case <-slowDone:
+		t.Fatalf("slow Get() exited before entering build barrier: (%p, %v)", slowGot, errSlow)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for slow build to establish idle connection")
+	}
+
+	winnerTransport := &http.Transport{}
+	fasterDone := make(chan struct{})
+	var fastGot *http.Transport
+	var errFast error
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		fastGot, errFast = cache.Get(key, func() (*http.Transport, error) {
+			return winnerTransport, nil
+		})
+		close(fasterDone)
+	}()
+
+	select {
+	case <-fasterDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("second Get() for same key blocked while first build() was running")
+	}
+	if errFast != nil || fastGot != winnerTransport {
+		t.Fatalf("fast Get() = (%p, %v), want (%p, nil)", fastGot, errFast, winnerTransport)
+	}
+
+	release()
+	wg.Wait()
+
+	if errSlow != nil || slowGot != winnerTransport {
+		t.Fatalf("slow Get() = (%p, %v), want winner (%p, nil)", slowGot, errSlow, winnerTransport)
+	}
+	if gotLen := cache.Len(); gotLen != 1 {
+		t.Fatalf("cache.Len() = %d, want 1", gotLen)
+	}
+
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected duplicate transport idle connection to be closed on double-check hit")
 	}
 }

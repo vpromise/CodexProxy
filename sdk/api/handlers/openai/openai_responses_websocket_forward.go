@@ -105,6 +105,10 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 					return forwardError(errMsg)
 				}
 				if !completed {
+					if errCtx := c.Request.Context().Err(); errCtx != nil {
+						cancel(errCtx)
+						return completedOutput, completedResponseID, sortedStringSet(pendingToolCallIDs), nil, errCtx
+					}
 					errMsg := &interfaces.ErrorMessage{
 						StatusCode: http.StatusRequestTimeout,
 						Error:      fmt.Errorf("stream closed before response.completed"),
