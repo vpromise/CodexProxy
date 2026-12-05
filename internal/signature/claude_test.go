@@ -141,6 +141,21 @@ func TestStripInvalidClaudeThinkingBlocks_AllowsEmptySignatureEmptyTextPlacehold
 	}
 }
 
+func TestClaudeThinkingFallbackDistinguishesEmptyPlaceholders(t *testing.T) {
+	input := []byte(`{"messages":[{"role":"assistant","content":[
+		{"type":"thinking","text":" \t","thinking":"top fallback","signature":""},
+		{"type":"thinking","thinking":{"text":" ","thinking":"nested fallback"},"signature":""},
+		{"type":"thinking","text":"","thinking":{"text":" ","thinking":""},"signature":""},
+		{"type":"text","text":"visible"}
+	]}]}`)
+	output := StripInvalidClaudeThinkingBlocks(input, ClaudeSignatureValidationOptions{AllowEmptySignatureWithEmptyText: true})
+	parts := gjson.GetBytes(output, "messages.0.content").Array()
+	placeholder := gjson.GetBytes(input, "messages.0.content.2").Raw
+	if len(parts) != 2 || parts[0].Raw != placeholder || parts[1].Get("text").String() != "visible" {
+		t.Fatalf("expected only the genuine placeholder and visible text, got %s", output)
+	}
+}
+
 func TestStripInvalidClaudeThinkingBlocks_StrictRemovesMalformedClaudeTree(t *testing.T) {
 	sig := base64.StdEncoding.EncodeToString([]byte{0x12, 0xFF, 0xFE, 0xFD})
 	input := []byte(`{

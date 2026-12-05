@@ -249,6 +249,24 @@ func TestConvertClaudeRequestToOpenAI_ThinkingToReasoningContent(t *testing.T) {
 	}
 }
 
+func TestClaudeThinkingFallbackInChatTranslation(t *testing.T) {
+	input := []byte(`{"messages":[{"role":"assistant","content":[
+		{"type":"thinking","text":"\t","thinking":"first"},
+		{"type":"thinking","thinking":{"text":" ","thinking":"second"}},
+		{"type":"thinking","text":"third","thinking":"shadowed"},
+		{"type":"thinking","text":" ","thinking":{"text":"\t","thinking":" "}},
+		{"type":"text","text":"visible"}
+	]}]}`)
+	compat := ConvertClaudeRequestToOpenAIWithCompat("test-model", input, false)
+	if got := gjson.GetBytes(compat, "messages.0.reasoning_content").String(); got != "first\n\nsecond\n\nthird" {
+		t.Fatalf("compat reasoning_content = %q", got)
+	}
+	strict := ConvertClaudeRequestToOpenAI("test-model", input, false)
+	if gjson.GetBytes(strict, "messages.0.reasoning_content").Exists() {
+		t.Fatal("unsigned history reached the default reasoning output")
+	}
+}
+
 func TestConvertClaudeRequestToOpenAI_SignedThinkingCompatibility(t *testing.T) {
 	tests := []struct {
 		name                    string

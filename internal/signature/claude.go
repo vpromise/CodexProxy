@@ -86,11 +86,13 @@ func isEmptyClaudeThinkingPlaceholder(part gjson.Result) bool {
 	if strings.TrimSpace(part.Get("signature").String()) != "" {
 		return false
 	}
-	return strings.TrimSpace(claudeThinkingBlockText(part)) == ""
+	return strings.TrimSpace(ClaudeThinkingBlockText(part)) == ""
 }
 
-func claudeThinkingBlockText(part gjson.Result) string {
-	if text := part.Get("text"); text.Exists() && text.Type == gjson.String {
+// ClaudeThinkingBlockText returns the original text, falling back to thinking
+// when the outer or nested text field is blank.
+func ClaudeThinkingBlockText(part gjson.Result) string {
+	if text := part.Get("text"); text.Type == gjson.String && strings.TrimSpace(text.String()) != "" {
 		return text.String()
 	}
 
@@ -102,7 +104,7 @@ func claudeThinkingBlockText(part gjson.Result) string {
 		return thinkingField.String()
 	}
 	if thinkingField.IsObject() {
-		if inner := thinkingField.Get("text"); inner.Exists() && inner.Type == gjson.String {
+		if inner := thinkingField.Get("text"); inner.Type == gjson.String && strings.TrimSpace(inner.String()) != "" {
 			return inner.String()
 		}
 		if inner := thinkingField.Get("thinking"); inner.Exists() && inner.Type == gjson.String {
