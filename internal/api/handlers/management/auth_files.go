@@ -191,9 +191,20 @@ func (h *Handler) GetAuthFileModels(c *gin.Context) {
 	}
 	models := registry.GetGlobalRegistry().GetModelsForClient(authID)
 	now := time.Now()
-	result := make([]gin.H, 0, len(models))
+	covered := make(map[string]bool)
+	visible := models[:0]
 	for _, m := range models {
-		if availableOnly && account != nil && h.authManager.ModelUnavailableForDiscovery(account, m.ID, now) {
+		if availableOnly && account != nil && h.authManager.RegisteredModelUnavailable(account, m, now) {
+			continue
+		}
+		if availableOnly && h.cfg != nil && h.cfg.ClaudeCode.PreferShortModelIDs && len(m.OfficialClaudeModel) != 0 && registry.IsClaudeSnapshotAlias(m.ID, m.Name) {
+			covered[m.Name] = true
+		}
+		visible = append(visible, m)
+	}
+	result := make([]gin.H, 0, len(visible))
+	for _, m := range visible {
+		if covered[m.ID] {
 			continue
 		}
 		entry := gin.H{

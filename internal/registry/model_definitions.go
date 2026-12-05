@@ -191,3 +191,9 @@ func LookupStaticModelInfo(modelID string) *ModelInfo {
 
 	return nil
 }
+
+// IsClaudeSnapshotAlias checks the shape of an upstream-verified alias mapping.
+func IsClaudeSnapshotAlias(id, canonical string) bool {
+	date, ok := strings.CutPrefix(canonical, id+"-")
+	return ok && strings.HasPrefix(id, "claude-") && len(date) == 8 && strings.Trim(date, "0123456789") == ""
+}

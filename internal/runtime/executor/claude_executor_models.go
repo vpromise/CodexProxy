@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -23,16 +24,26 @@ var datedClaudeModelID = regexp.MustCompile(`^(claude-[a-z0-9.-]+)-[0-9]{8}$`)
 // HasOfficialClaudeCatalog identifies first-party OAuth credentials with a
 // catalog endpoint. Configured compatible gateways keep their own model lists.
 func HasOfficialClaudeCatalog(auth *cliproxyauth.Auth) bool {
+	if !UsesOfficialClaudeCatalog(auth) {
+		return false
+	}
+	key, _ := claudeCreds(auth)
+	return key != ""
+}
+
+// UsesOfficialClaudeCatalog keeps first-party accounts awaiting a token out of the static catalog.
+func UsesOfficialClaudeCatalog(auth *cliproxyauth.Auth) bool {
 	if auth == nil || auth.AuthKind() != cliproxyauth.AuthKindOAuth || !strings.EqualFold(auth.Provider, "claude") {
 		return false
 	}
-	key, base := claudeCreds(auth)
-	return key != "" && (base == "" || isAnthropicUpstreamBase(base))
+	_, base := claudeCreds(auth)
+	return base == "" || isAnthropicUpstreamBase(base)
 }
 
 type claudeOfficialModel struct {
 	Wire        json.RawMessage `json:"-"`
 	ID          string          `json:"id"`
+	Line        string          `json:"line"`
 	DisplayName string          `json:"display_name"`
 	CreatedAt   time.Time       `json:"created_at"`
 	InputTokens int             `json:"max_input_tokens"`
@@ -91,6 +102,7 @@ func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxy
 
 	canonical := make(map[string]claudeOfficialModel)
 	last := ""
+	hasFable := false
 	for {
 		var page struct {
 			Data    []claudeOfficialModel `json:"data"`
@@ -116,6 +128,7 @@ func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxy
 					return nil, fmt.Errorf("Claude model catalog contains a duplicate ID")
 				}
 				canonical[model.ID] = model
+				hasFable = hasFable || model.isFable()
 			}
 		}
 		if !*page.HasMore {
@@ -125,6 +138,21 @@ func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxy
 			return nil, fmt.Errorf("Claude model catalog did not advance the cursor")
 		}
 		last = page.LastID
+	}
+
+	// The Models API includes credit-only Fable models even for a Pro account
+	// with credits disabled. Resolve the account's access on the same transport.
+	if hasFable {
+		access, err := claudeFableAccess(fetch)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			log.WithError(err).Warn("Claude Fable access could not be confirmed; omitting Fable from this refresh")
+		}
+		maps.DeleteFunc(canonical, func(id string, m claudeOfficialModel) bool {
+			return m.isFable() && !access.family && !access.models[id]
+		})
 	}
 
 	// Use embedded data only to enrich local inference metadata for known IDs.
@@ -175,4 +203,72 @@ func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxy
 	}
 	slices.SortFunc(models, func(a, b *registry.ModelInfo) int { return strings.Compare(a.ID, b.ID) })
 	return models, nil
+}
+
+func (m claudeOfficialModel) isFable() bool {
+	return strings.EqualFold(m.Line, "fable") || strings.HasPrefix(m.ID, "claude-fable-")
+}
+
+type fableGrant struct {
+	family bool
+	models map[string]bool
+}
+
+func claudeFableAccess(fetch func(string, any) (int, error)) (fableGrant, error) {
+	var profile struct {
+		Organization struct {
+			Type string `json:"organization_type"`
+			Seat string `json:"seat_tier"`
+		} `json:"organization"`
+	}
+	if _, err := fetch("/api/oauth/profile", &profile); err != nil {
+		return fableGrant{}, err
+	}
+	switch profile.Organization.Type {
+	case "claude_max", "claude_ultra":
+		return fableGrant{family: true}, nil
+	case "claude_free":
+		return fableGrant{}, nil
+	case "claude_team", "claude_enterprise":
+		if profile.Organization.Seat == "premium" {
+			return fableGrant{family: true}, nil
+		}
+	}
+	// A scoped weekly Fable allowance includes plan or temporary promotional
+	// access. A spent weekly quota still represents a supported model.
+	var usage struct {
+		Limits []struct {
+			Kind  string `json:"kind"`
+			Scope struct {
+				Model struct {
+					ID   string `json:"id"`
+					Name string `json:"display_name"`
+				} `json:"model"`
+			} `json:"scope"`
+		} `json:"limits"`
+		Extra struct {
+			Enabled bool   `json:"is_enabled"`
+			CanPay  string `json:"credits_can_pay"`
+		} `json:"extra_usage"`
+	}
+	if _, err := fetch("/api/oauth/usage", &usage); err != nil {
+		return fableGrant{}, err
+	}
+	if usage.Extra.Enabled && usage.Extra.CanPay != "no" {
+		return fableGrant{family: true}, nil
+	}
+	grant := fableGrant{models: make(map[string]bool)}
+	for _, limit := range usage.Limits {
+		if limit.Kind != "weekly_scoped" {
+			continue
+		}
+		model := limit.Scope.Model
+		if model.ID == "fable" || (model.ID == "" && strings.EqualFold(model.Name, "Fable")) {
+			grant.family = true
+		}
+		if model.ID != "" {
+			grant.models[model.ID] = true
+		}
+	}
+	return grant, nil
 }

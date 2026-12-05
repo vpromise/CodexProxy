@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -177,15 +178,17 @@ func (m *Manager) AuthorizedModels(ctx context.Context) []*registry.ModelInfo {
 	scope := AccessScopeFromContext(ctx)
 	result := []*registry.ModelInfo{}
 	seen := map[string]bool{}
+	now := time.Now()
 	for _, a := range m.List() {
 		if !scope.Allows(a) {
 			continue
 		}
 		for _, model := range registry.GetGlobalRegistry().GetModelsForClient(a.ID) {
-			if model != nil && !seen[model.ID] {
-				seen[model.ID] = true
-				result = append(result, model)
+			if model == nil || seen[model.ID] || m.RegisteredModelUnavailable(a, model, now) {
+				continue
 			}
+			seen[model.ID] = true
+			result = append(result, model)
 		}
 	}
 	return result

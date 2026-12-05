@@ -87,6 +87,22 @@ func TestAuthFileAvailableModelsUsesAccountSupportEvidence(t *testing.T) {
 	if got := list(fileName, false); len(got) != len(models) {
 		t.Fatalf("registered model list changed: %v", got)
 	}
+	// Verified snapshot aliases collapse only in the available view.
+	short := "claude-test"
+	models = append(models, &registry.ModelInfo{ID: short, Name: dated, OfficialClaudeModel: json.RawMessage(`{"id":"claude-test-20251101"}`)})
+	reg.RegisterClient(fileName, "claude", models)
+	h.cfg.ClaudeCode.PreferShortModelIDs = true
+	if got := list(fileName, true); !slices.Contains(got, short) || slices.Contains(got, dated) {
+		t.Fatalf("preferred IDs = %v", got)
+	}
+	if got := list(fileName, false); !slices.Contains(got, dated) || !slices.Contains(got, short) {
+		t.Fatalf("raw registered models = %v", got)
+	}
+	manager.MarkResult(t.Context(), coreauth.Result{AuthID: fileName, Provider: "claude", Model: dated, Error: &coreauth.Error{HTTPStatus: http.StatusNotFound, Code: "model_not_found"}})
+	if got := list(fileName, true); slices.Contains(got, short) || slices.Contains(got, dated) {
+		t.Fatalf("rejected snapshot exposed through its alias: %v", got)
+	}
+
 	manager.MarkResult(t.Context(), coreauth.Result{
 		AuthID: fileName, Provider: "claude", Model: "missing-model", Success: true,
 	})

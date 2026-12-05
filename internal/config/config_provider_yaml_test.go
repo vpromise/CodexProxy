@@ -103,3 +103,33 @@ func TestSaveConfigPreservesExplicitZeroProviderLimits(t *testing.T) {
 		t.Error("explicit empty object collapsed to omission")
 	}
 }
+
+func TestClaudeModelDiscoveryDefaultsAndExplicitOptOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("port: 8317\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.ClaudeCode.OfficialModelDiscovery || !cfg.ClaudeCode.PreferShortModelIDs {
+		t.Fatal("expected account catalogs and short IDs by default")
+	}
+	cfg.ClaudeCode.OfficialModelDiscovery = false
+	cfg.ClaudeCode.PreferShortModelIDs = false
+	if err := SaveConfigPreserveComments(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = ParseConfigBytes(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ClaudeCode.OfficialModelDiscovery || cfg.ClaudeCode.PreferShortModelIDs {
+		t.Fatal("explicit opt-outs lost on save/reload")
+	}
+}
