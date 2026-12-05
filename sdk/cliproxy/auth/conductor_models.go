@@ -217,6 +217,14 @@ func (m *Manager) selectionModelKeyForAuth(auth *Auth, routeModel string) string
 	return canonicalModelKey(m.selectionModelForAuth(auth, routeModel))
 }
 
+// RegisteredModelUnavailable also checks the target of a verified Claude snapshot alias.
+func (m *Manager) RegisteredModelUnavailable(auth *Auth, model *registry.ModelInfo, now time.Time) bool {
+	if m.ModelUnavailableForDiscovery(auth, model.ID, now) {
+		return true
+	}
+	return len(model.OfficialClaudeModel) != 0 && registry.IsClaudeSnapshotAlias(model.ID, model.Name) && m.ModelUnavailableForDiscovery(auth, model.Name, now)
+}
+
 // ModelUnavailableForDiscovery reports current evidence that a registered
 // model should be omitted from this account's available models.
 func (m *Manager) ModelUnavailableForDiscovery(auth *Auth, routeModel string, now time.Time) bool {

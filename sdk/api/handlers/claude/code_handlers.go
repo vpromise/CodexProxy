@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -204,7 +205,14 @@ func (h *ClaudeCodeAPIHandler) ClaudeModels(c *gin.Context) {
 		return
 	}
 	disableCloaking := h.Cfg != nil && h.Cfg.ClaudeCode.DisableCloakingModelList
-	c.JSON(http.StatusOK, claudemodels.BuildResponse(h.ModelsForRequest(c, "claude", h.Models()), disableCloaking))
+	models := h.ModelsForRequest(c, "claude", h.Models())
+	if h.Cfg != nil && h.Cfg.ClaudeCode.PreferShortModelIDs && c.Query("include_aliases") != "true" {
+		preferred := preferredClaudeShortIDs(models)
+		if len(preferred) > 0 {
+			models = slices.DeleteFunc(slices.Clone(models), func(model map[string]any) bool { id, _ := model["id"].(string); return preferred[id] != "" })
+		}
+	}
+	c.JSON(http.StatusOK, claudemodels.BuildResponse(models, disableCloaking))
 }
 
 // handleNonStreamingResponse handles non-streaming content generation requests for Claude models.

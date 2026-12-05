@@ -64,7 +64,7 @@ func (s *Service) registerModelsForAuthWithCache(ctx context.Context, a *coreaut
 	var models []*ModelInfo
 	switch provider {
 	case "claude":
-		if cfg != nil && cfg.ClaudeCode.OfficialModelDiscovery && executor.HasOfficialClaudeCatalog(a) {
+		if cfg != nil && !cfg.Home.Enabled && cfg.ClaudeCode.OfficialModelDiscovery && executor.UsesOfficialClaudeCatalog(a) {
 			models = s.officialClaudeModels(a)
 		} else {
 			models = registry.GetClaudeModels()
@@ -439,7 +439,7 @@ func applyExcludedModels(models []*ModelInfo, excluded []string) []*ModelInfo {
 		modelID := strings.ToLower(strings.TrimSpace(model.ID))
 		blocked := false
 		for _, pattern := range patterns {
-			if matchWildcard(pattern, modelID) {
+			if matchWildcard(pattern, modelID) || (len(model.OfficialClaudeModel) != 0 && matchWildcard(pattern, strings.ToLower(model.Name))) {
 				blocked = true
 				break
 			}

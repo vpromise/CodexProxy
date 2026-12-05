@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 )
 
 func (h *ClaudeCodeAPIHandler) ClaudeModel(c *gin.Context) {
@@ -76,14 +77,7 @@ func (h *ClaudeCodeAPIHandler) officialClaudeModels(c *gin.Context) {
 	shortIDs := make(map[string]string)
 	if !includeAliases {
 		if h.Cfg.ClaudeCode.PreferShortModelIDs {
-			for _, model := range models {
-				id := model["id"].(string)
-				canonical, _ := model["canonical_id"].(string)
-				date, ok := strings.CutPrefix(canonical, id+"-")
-				if ok && len(date) == 8 && strings.Trim(date, "0123456789") == "" {
-					shortIDs[canonical] = id
-				}
-			}
+			shortIDs = preferredClaudeShortIDs(models)
 		}
 		visible := models[:0]
 		for _, model := range models {
@@ -152,4 +146,16 @@ func (h *ClaudeCodeAPIHandler) officialClaudeModels(c *gin.Context) {
 		first, last = models[0]["id"], models[len(models)-1]["id"]
 	}
 	c.JSON(http.StatusOK, gin.H{"data": models, "has_more": hasMore, "first_id": first, "last_id": last})
+}
+
+func preferredClaudeShortIDs(models []map[string]any) map[string]string {
+	ids := make(map[string]string)
+	for _, model := range models {
+		short, _ := model["id"].(string)
+		canonical, _ := model["canonical_id"].(string)
+		if registry.IsClaudeSnapshotAlias(short, canonical) {
+			ids[canonical] = short
+		}
+	}
+	return ids
 }

@@ -360,6 +360,13 @@ func isKnownDefaultValue(path []string, node *yaml.Node) bool {
 		return false
 	}
 
+	if len(path) == 2 && path[0] == "claude-code" && (path[1] == "official-model-discovery" || path[1] == "prefer-short-model-ids") && node.Tag == "!!bool" {
+		return node.Value == "true"
+	}
+	// A new section containing only explicit opt-outs must survive pruning.
+	if len(path) == 1 && path[0] == "claude-code" && node.Kind == yaml.MappingNode && len(node.Content) != 0 {
+		return false
+	}
 	if isZeroValueNode(node) {
 		return true
 	}

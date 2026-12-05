@@ -89,9 +89,10 @@ claude-code:
   # Payload rules targeting system or messages on these requests stop dispatch.
   # Omitting this setting retains the legacy default.
   native-api-compatibility: true
-  official-model-discovery: false
+  # Refresh the signed-in OAuth account's catalog and check plan-specific access.
+  official-model-discovery: true
   # Prefer verified short IDs when listing models from the official native catalog.
-  prefer-short-model-ids: false
+  prefer-short-model-ids: true
   disable-cloaking-model-list: false
   # Local non-Home admission control, applied independently to each Claude credential.
   # These conservative template values can be tuned per credential below.
