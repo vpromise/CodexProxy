@@ -163,3 +163,32 @@ func TestOfficialClaudeShortModelList(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeClaudeModelProjectsConfiguredAlias(t *testing.T) {
+	reg := registry.GetGlobalRegistry()
+	const alias = "configured-sonnet"
+	reg.RegisterClient("native-claude-api-key-test", "claude", []*registry.ModelInfo{{ID: alias, OwnedBy: "anthropic", DisplayName: "My Sonnet", Type: "claude", Created: 17}})
+	t.Cleanup(func() { reg.UnregisterClient("native-claude-api-key-test") })
+	h := NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{Cfg: &sdkconfig.SDKConfig{ClaudeCode: sdkconfig.ClaudeCodeConfig{NativeAPICompatibility: true, OfficialModelDiscovery: true}}})
+	for _, detail := range []bool{false, true} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest("GET", "/v1/models", nil)
+		var model gjson.Result
+		if detail {
+			ctx.Params = gin.Params{{Key: "model", Value: alias}}
+			h.ClaudeModel(ctx)
+			model = gjson.Parse(rec.Body.String())
+		} else {
+			h.ClaudeModels(ctx)
+			for _, entry := range gjson.Get(rec.Body.String(), "data").Array() {
+				if entry.Get("id").String() == alias {
+					model = entry
+				}
+			}
+		}
+		if rec.Code != 200 || model.Get("id").String() != alias || model.Get("display_name").String() != "My Sonnet" || model.Get("type").String() != "model" || model.Get("owned_by").Exists() {
+			t.Fatalf("detail=%t status=%d model=%s", detail, rec.Code, model.Raw)
+		}
+	}
+}

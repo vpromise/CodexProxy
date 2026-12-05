@@ -15,10 +15,12 @@ import (
 func (h *ClaudeCodeAPIHandler) ClaudeModel(c *gin.Context) {
 	name := c.Param("model")
 	for _, record := range h.ModelsForRequest(c, "claude", h.Models()) {
-		if record["id"] != name || !isOfficialClaudeModel(record) {
+		record = nativeClaudeModel(record)
+		if record == nil || record["id"] != name {
 			continue
 		}
 		if id, ok := record["canonical_id"].(string); ok {
+			record = maps.Clone(record)
 			record["id"] = id
 			delete(record, "canonical_id")
 		}
@@ -29,11 +31,22 @@ func (h *ClaudeCodeAPIHandler) ClaudeModel(c *gin.Context) {
 	WriteProtocolError(c, http.StatusNotFound, "model: "+name)
 }
 
-func isOfficialClaudeModel(record map[string]any) bool {
+// Project registered API-key models into the native listing alongside OAuth records.
+func nativeClaudeModel(record map[string]any) map[string]any {
 	id, _ := record["id"].(string)
 	_, hasCapabilities := record["capabilities"]
 	_, hasLifecycle := record["lifecycle"]
-	return strings.HasPrefix(id, "claude-") && (hasCapabilities || hasLifecycle)
+	if strings.HasPrefix(id, "claude-") && (hasCapabilities || hasLifecycle) {
+		return record
+	}
+	if id == "" || record["owned_by"] != "anthropic" {
+		return nil
+	}
+	model := map[string]any{"id": id, "type": "model", "display_name": record["display_name"]}
+	if created, ok := record["created_at"]; ok {
+		model["created_at"] = created
+	}
+	return model
 }
 
 func (h *ClaudeCodeAPIHandler) officialClaudeModels(c *gin.Context) {
@@ -63,7 +76,8 @@ func (h *ClaudeCodeAPIHandler) officialClaudeModels(c *gin.Context) {
 	includeAliases := c.Query("include_aliases") == "true"
 	models := make([]map[string]any, 0)
 	for _, model := range h.ModelsForRequest(c, "claude", h.Models()) {
-		if !isOfficialClaudeModel(model) {
+		model = nativeClaudeModel(model)
+		if model == nil {
 			continue
 		}
 		if len(lifecycles) > 0 {
