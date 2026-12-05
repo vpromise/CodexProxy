@@ -55,6 +55,10 @@ The review began at 05:05 Asia/Shanghai on public `main` `b43326aaf1a8bb1227979c
 - The candidate source manifest was `a8f9fa423c53ca35225a1d92e55948faf8e5b9779059730f119d2bcbb77a515d` before this ledger change. Go, module, test and embed inputs were `33cfc50334c091b4e069d3a74b10007d4192c3d2b0bf52ba5bed09b29a37e02d` on Darwin and `223681ca2e48f40d1eb0f78fa80dae9cfe465b2a84adfcefefbadf6665fd7109` on Linux amd64. The implementation-and-test diff SHA-256 was `d183d246d7b6a02048cec5c40e9fe8e47061cd8993e1688bd457fb8b8c8f941f`.
 - The cooldown-load and implicit media-key diagnostics document current behavior only. They are outside the published repair. Previous operator disable, selection, affinity, refresh and retry decisions remain open in their recorded scopes.
 
+### Verified public implementation
+
+Public `main` reached [`a4d8701dc29a`](https://github.com/vpromise/CodexProxy/commit/a4d8701dc29a3b4454d4cf2f5c235c99c586ce1f) at the implementation push. At 2026-12-06T05:17:51+08:00 Git SSH, the GitHub branch API and the commit API agreed on the full revision `a4d8701dc29a3b4454d4cf2f5c235c99c586ce1f` and tree `e61d741d9e6f95cc35ce6578100782b2864b4af1`. The Actions API, check runs and commit statuses each had zero entries for this revision. The public repository has no workflow on a normal main push. This publication record changes only this ledger.
+
 ## CPA v8.1.15 review — 2026-12-05
 
 At 04:56 Asia/Shanghai the public release branch started at `23db9274898223f82b6fe68c50cbece385a593ed`. GitHub published [v8.1.15](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.15) at 05:49 UTC on December 4. The previous reviewed release was v8.1.14 at `c5e4a6d61331dc9f5fde088a11f76b75a49db96b`. The [46-commit range](https://github.com/router-for-me/CLIProxyAPI/compare/v8.1.14...v8.1.15) ends at `720de54a1f26acd9dc50b08ae7132ba5ba2fbc80`, the resolved release tag and upstream main at inspection. Both merges have empty remerge diffs. The release and fork still specify Claude 2.1.321 (SDK 0.128.0, Node v26.12.1) and Codex 0.154.0.
