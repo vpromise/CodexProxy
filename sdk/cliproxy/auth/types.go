@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -202,14 +203,8 @@ type QuotaState struct {
 
 // Clone returns an independent copy of the quota state.
 func (q QuotaState) Clone() QuotaState {
-	copyQuota := q
-	if len(q.Signals) > 0 {
-		copyQuota.Signals = make(map[string]string, len(q.Signals))
-		for key, value := range q.Signals {
-			copyQuota.Signals[key] = value
-		}
-	}
-	return copyQuota
+	q.Signals = maps.Clone(q.Signals)
+	return q
 }
 
 // ModelState captures the execution state for a specific model under an auth entry.

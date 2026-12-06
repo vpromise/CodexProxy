@@ -683,3 +683,21 @@ func TestObserveResponseHeadersKeepsPrimaryWhenTruncatingAdditional(t *testing.T
 		t.Fatalf("snapshot size = %d, want %d", len(quota.Signals), maxQuotaSignalHeaders)
 	}
 }
+
+func TestAuthCloneIsolatesInitiallyEmptyQuotaSignals(t *testing.T) {
+	auth := &Auth{
+		Quota: QuotaState{Signals: map[string]string{}},
+		ModelStates: map[string]*ModelState{
+			"model": {Quota: QuotaState{Signals: map[string]string{}}},
+		},
+	}
+	clone := auth.Clone()
+	clone.Quota.Signals["account"] = "changed"
+	clone.ModelStates["model"].Quota.Signals["model"] = "changed"
+	if len(auth.Quota.Signals) != 0 || len(auth.ModelStates["model"].Quota.Signals) != 0 {
+		t.Fatalf("clone writes reached the original account or model quota: %v, %v", auth.Quota.Signals, auth.ModelStates["model"].Quota.Signals)
+	}
+	if (QuotaState{}).Clone().Signals != nil {
+		t.Fatal("cloning an absent signal map must preserve nil")
+	}
+}
