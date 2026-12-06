@@ -317,15 +317,11 @@ func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models [
 
 	provider := strings.ToLower(clientProvider)
 	uniqueModelIDs := make([]string, 0, len(models))
-	rawModelIDs := make([]string, 0, len(models))
 	newModels := make(map[string]*ModelInfo, len(models))
-	newCounts := make(map[string]int, len(models))
 	for _, model := range models {
 		if model == nil || model.ID == "" {
 			continue
 		}
-		rawModelIDs = append(rawModelIDs, model.ID)
-		newCounts[model.ID]++
 		if _, exists := newModels[model.ID]; exists {
 			continue
 		}
@@ -355,11 +351,11 @@ func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models [
 	providerChanged := oldProvider != provider
 	if !hadExisting {
 		// Pure addition path.
-		for _, modelID := range rawModelIDs {
+		for _, modelID := range uniqueModelIDs {
 			model := newModels[modelID]
 			r.addModelRegistration(modelID, provider, model, now)
 		}
-		r.clientModels[clientID] = append([]string(nil), rawModelIDs...)
+		r.clientModels[clientID] = uniqueModelIDs
 		// Store client's own model infos
 		clientInfos := make(map[string]*ModelInfo, len(newModels))
 		for id, m := range newModels {
@@ -373,7 +369,7 @@ func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models [
 		}
 		r.invalidateAvailableModelsCacheLocked()
 		r.triggerModelsRegistered(provider, clientID, models)
-		log.Debugf("Registered client %s from provider %s with %d models", clientID, clientProvider, len(rawModelIDs))
+		log.Debugf("Registered client %s from provider %s with %d models", clientID, clientProvider, len(uniqueModelIDs))
 		misc.LogCredentialSeparator()
 		return
 	}
@@ -392,34 +388,26 @@ func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models [
 
 	removed := make([]string, 0)
 	for id := range oldCounts {
-		if newCounts[id] == 0 {
+		if _, retained := newModels[id]; !retained {
 			removed = append(removed, id)
 		}
 	}
 
 	// Handle provider change for overlapping models before modifications.
 	if providerChanged && oldProvider != "" {
-		for id, newCount := range newCounts {
-			if newCount == 0 {
+		for _, id := range uniqueModelIDs {
+			if oldCounts[id] == 0 {
 				continue
-			}
-			oldCount := oldCounts[id]
-			if oldCount == 0 {
-				continue
-			}
-			toRemove := newCount
-			if oldCount < toRemove {
-				toRemove = oldCount
 			}
 			if reg, ok := r.models[id]; ok && reg.Providers != nil {
 				if count, okProv := reg.Providers[oldProvider]; okProv {
-					if count <= toRemove {
+					if count <= 1 {
 						delete(reg.Providers, oldProvider)
 						if reg.InfoByProvider != nil {
 							delete(reg.InfoByProvider, oldProvider)
 						}
 					} else {
-						reg.Providers[oldProvider] = count - toRemove
+						reg.Providers[oldProvider] = count - 1
 					}
 				}
 			}
@@ -434,35 +422,20 @@ func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models [
 		}
 	}
 
+	// An earlier registry snapshot may have counted a client more than once.
 	for id, oldCount := range oldCounts {
-		newCount := newCounts[id]
-		if newCount == 0 || oldCount <= newCount {
-			continue
-		}
-		overage := oldCount - newCount
-		for i := 0; i < overage; i++ {
-			r.removeModelRegistration(clientID, id, oldProvider, now)
+		if _, retained := newModels[id]; retained {
+			for i := 1; i < oldCount; i++ {
+				r.removeModelRegistration(clientID, id, oldProvider, now)
+			}
 		}
 	}
 
-	// Apply additions.
-	for id, newCount := range newCounts {
-		oldCount := oldCounts[id]
-		if newCount <= oldCount {
-			continue
-		}
-		model := newModels[id]
-		diff := newCount - oldCount
-		for i := 0; i < diff; i++ {
-			r.addModelRegistration(id, provider, model, now)
-		}
+	for _, id := range added {
+		r.addModelRegistration(id, provider, newModels[id], now)
 	}
 
 	// Update metadata for models that remain associated with the client.
-	addedSet := make(map[string]struct{}, len(added))
-	for _, id := range added {
-		addedSet[id] = struct{}{}
-	}
 	for _, id := range uniqueModelIDs {
 		model := newModels[id]
 		if reg, ok := r.models[id]; ok {
@@ -485,29 +458,17 @@ func (r *ModelRegistry) RegisterClient(clientID, clientProvider string, models [
 			}
 			delete(reg.suspensionDeadlines, clientID)
 			delete(reg.quotaDeadlines, clientID)
-			if providerChanged && provider != "" {
-				if _, newlyAdded := addedSet[id]; newlyAdded {
-					continue
-				}
-				overlapCount := newCounts[id]
-				if oldCount := oldCounts[id]; oldCount < overlapCount {
-					overlapCount = oldCount
-				}
-				if overlapCount <= 0 {
-					continue
-				}
+			if providerChanged && provider != "" && oldCounts[id] > 0 {
 				if reg.Providers == nil {
 					reg.Providers = make(map[string]int)
 				}
-				reg.Providers[provider] += overlapCount
+				reg.Providers[provider]++
 			}
 		}
 	}
 
 	// Update client bookkeeping.
-	if len(rawModelIDs) > 0 {
-		r.clientModels[clientID] = append([]string(nil), rawModelIDs...)
-	}
+	r.clientModels[clientID] = uniqueModelIDs
 	// Update client's own model infos
 	clientInfos := make(map[string]*ModelInfo, len(newModels))
 	for id, m := range newModels {
