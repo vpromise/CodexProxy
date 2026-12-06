@@ -313,3 +313,56 @@ func TestManagerClaudeExpiredRefreshPreservesCooldownAndRejectsStaleResult(t *te
 			afterCurrentResult.RequiresSignIn(), afterCurrentResult.StatusMessage, afterCurrentResult.NextRetryAfter, afterCurrentResult.Quota.NextRecoverAt)
 	}
 }
+
+func TestRefreshFailureReleasesManagerWhileSchedulerIsBusy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"temporary", &Error{HTTPStatus: http.StatusServiceUnavailable}},
+		{"sign-in required", &claudeauth.RefreshTokenExpiredError{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewManager(nil, nil, nil)
+			m.RegisterExecutor(&claudeExpiryExecutor{
+				schedulerProviderTestExecutor: schedulerProviderTestExecutor{provider: "claude"},
+				refresh:                       func(*Auth) error { return tc.err },
+			})
+			account, err := m.Register(t.Context(), claudeExpiryFixture(t.Name(), time.Now().Add(time.Hour)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			initialGeneration := account.Generation
+			m.scheduler.mu.Lock()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				m.refreshAuth(t.Context(), account.ID)
+			}()
+			defer func() {
+				m.scheduler.mu.Unlock()
+				<-done
+			}()
+
+			// The refreshed manager snapshot must be readable before the scheduler accepts it.
+			deadline := time.NewTimer(2 * time.Second)
+			defer deadline.Stop()
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-deadline.C:
+					t.Fatal("manager state stayed inaccessible while the scheduler was busy")
+				case <-tick.C:
+					if m.mu.TryRLock() {
+						generation := m.auths[account.ID].Generation
+						m.mu.RUnlock()
+						if generation > initialGeneration {
+							return
+						}
+					}
+				}
+			}
+		})
+	}
+}

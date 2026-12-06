@@ -563,7 +563,7 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 		var expiredRefresh *claudeauth.RefreshTokenExpiredError
 		requiresSignIn := strings.EqualFold(base.Provider, "claude") && base.AuthKind() == AuthKindOAuth &&
 			errors.As(err, &expiredRefresh)
-		shouldReschedule := false
+		var snapshot *Auth
 		m.mu.Lock()
 		if current := m.auths[id]; current != nil {
 			if !sameCredentialSnapshot(base, current) || current.Disabled || current.Status == StatusDisabled {
@@ -575,11 +575,9 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 			if requiresSignIn {
 				current.claudeRefreshState = claudeRefreshSignInRequired
 				current.NextRefreshAfter = time.Time{}
-				snapshot := current.Clone()
-				if m.scheduler != nil {
-					m.scheduler.upsertAuth(snapshot)
-				}
+				snapshot = current.Clone()
 				m.mu.Unlock()
+				m.scheduler.upsertAuth(snapshot)
 				m.queueRefreshReschedule(id)
 				m.persistClaudeSignIn(ctx, snapshot)
 				return nil, err
@@ -619,13 +617,11 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 				}
 			}
 			m.auths[id] = current
-			shouldReschedule = true
-			if m.scheduler != nil {
-				m.scheduler.upsertAuth(current.Clone())
-			}
+			snapshot = current.Clone()
 		}
 		m.mu.Unlock()
-		if shouldReschedule {
+		if snapshot != nil {
+			m.scheduler.upsertAuth(snapshot)
 			m.queueRefreshReschedule(id)
 		}
 		return nil, err
