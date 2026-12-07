@@ -10,6 +10,10 @@ Maintain shared inference, protocol handling, local management and the CLI in th
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
 
+## Native Claude tool continuations — 2026-12-07
+
+Native Messages requests with cloaking disabled now preserve the caller's cache policy on tool continuations. The JSON and streaming regression fixtures cover Opus 5 and Sonnet 5 with no marker, the default marker, and explicit five-minute and one-hour markers. All 16 cases passed. The executor race suite and Darwin arm64 and Linux amd64 builds passed. Two source-binding tests in the full Darwin suite required the alternate loopback address and passed in an offline Linux VM. The implementation was verified on public main. [Implementation](https://github.com/vpromise/CodexProxy/commit/4a2edce53fba7fca684dd89c244cbf96b89b8ab0)
+
 ## CPA v8.1.17 review — 2026-12-07
 
 The review began at 05:06 Asia/Shanghai on public `main` `5136efd606eed34561cca4ec925403b28970c465`. GitHub published [v8.1.17](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.17) at 08:23:56 UTC on December 6. The [27-commit range](https://github.com/router-for-me/CLIProxyAPI/compare/v8.1.16...v8.1.17) follows `925a45feffcf925e6dc92bbea1c25421d8a07074` and ends at the resolved tag `b2e9927fc1f8be7e4c801f1bec58a8fe6c2a3f00`. The upstream default branch had the same head. There were no merge or main-only commits. The native client versions in the public fork and CPA were Claude 2.1.321 and Codex 0.154.0.
