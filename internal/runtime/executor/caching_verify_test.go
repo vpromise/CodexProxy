@@ -775,3 +775,23 @@ func TestClaudeExplicitShortCacheDoesNotPromoteOtherBreakpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeUncloakedToolReturnPreservesCachePolicy(t *testing.T) {
+	for _, model := range []string{"claude-opus-5", "claude-sonnet-5"} {
+		for _, stream := range []bool{false, true} {
+			for _, tc := range []struct{ name, marker string }{
+				{"absent", ""}, {"default", `,"cache_control":{"type":"ephemeral"}`}, {"5m", `,"cache_control":{"type":"ephemeral","ttl":"5m"}`}, {"1h", `,"cache_control":{"type":"ephemeral","ttl":"1h"}`},
+			} {
+				t.Run(fmt.Sprintf("%s/%s/stream=%t", model, tc.name, stream), func(t *testing.T) {
+					payload := []byte(fmt.Sprintf(`{"model":%q,"stream":%t,"max_tokens":128,"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{}}}],"messages":[{"role":"user","content":"Find the shelf"},{"role":"assistant","content":[{"type":"tool_use","name":"lookup","id":"toolu_test","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_test","content":"A17"%s}]}]}`, model, stream, tc.marker))
+					auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "sk-ant-oat-cache-fixture", "cloak_mode": "never"}, Metadata: claudeOAuthTestMetadata()}
+					upstream := captureClaudeMessagesRequest(t, &config.Config{}, auth, payload, stream)
+					path := "messages.2.content.0.cache_control"
+					if countCacheControls(upstream) != countCacheControls(payload) || gjson.GetBytes(upstream, path).Raw != gjson.GetBytes(payload, path).Raw {
+						t.Errorf("cache markers=%d, tool result marker=%q; want %d and %q", countCacheControls(upstream), gjson.GetBytes(upstream, path).Raw, countCacheControls(payload), gjson.GetBytes(payload, path).Raw)
+					}
+				})
+			}
+		}
+	}
+}

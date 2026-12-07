@@ -65,8 +65,8 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	nativeWire := customNative || e.useNativeMessages(strictMessages)
 	controls := callerClaudeMessageControls(originalPayload, strictMessages)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
-	uncachedSingleTurn := singleUserTurn && countCacheControls(originalPayload) == 0
-	blockCacheSingleTurn := singleUserTurn && !uncachedSingleTurn && !gjson.GetBytes(originalPayload, "cache_control").Exists()
+	callerSkippedCache := strictMessages && countCacheControls(originalPayload) == 0
+	blockCacheSingleTurn := singleUserTurn && !callerSkippedCache && !gjson.GetBytes(originalPayload, "cache_control").Exists()
 	confirmedClaudeCode := claudeCodeDetection.Confirmed
 	if nativeAnthropic && !confirmedClaudeCode {
 		if errBeta := validateClaudeMessagesBetas(originalPayload, incomingHeaders); errBeta != nil {
@@ -265,7 +265,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	// native history and cache policy independently of client fingerprinting.
 	preserveNativePrefix := nativeAnthropic && !cloaked && helps.ClaudeModelChecksThinkingPrefix(req, finalModel)
 	callerOwnedCache := blockCacheSingleTurn && !cloaked
-	if !nativeWire && !uncachedSingleTurn && !preserveNativePrefix && !callerOwnedCache {
+	// An unmarked native tool continuation has the same cache opt-in contract as its first turn.
+	preserveUncached := callerSkippedCache && (singleUserTurn || !cloaked)
+	if !nativeWire && !preserveUncached && !preserveNativePrefix && !callerOwnedCache {
 		ownsCacheControl := shouldEnsureCacheControl(body, cloaked, nativePassthrough)
 		body = prepareClaudeCacheControlForUpstream(body, nativeThinkingWire, incomingHeaders, ownsCacheControl, fp.ProfileClaudeCodeCLI, isProbeOrHelper)
 	}
@@ -321,7 +323,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		return resp, errReplay
 	}
 	bodyForUpstream = controls.restoreForUpstream(bodyForUpstream)
-	if uncachedSingleTurn && !nativeWire {
+	if preserveUncached && !nativeWire {
 		bodyForUpstream = stripClaudeCacheControls(bodyForUpstream)
 	}
 	cchBilling := ""
