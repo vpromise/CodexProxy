@@ -112,13 +112,7 @@ func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 
 	// Extract system instructions from first system message (string or text object)
 	messages := gjson.GetBytes(rawJSON, "messages")
-	type pendingToolCall struct {
-		callID       string
-		sourceCallID string
-		callType     string
-		consumed     bool
-	}
-	var pendingToolCalls []pendingToolCall
+	var pending pendingToolHistory
 	ambiguousToolCallIDs := map[string]struct{}{}
 	// if messages.IsArray() {
 	// 	arr := messages.Array()
@@ -141,6 +135,21 @@ func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 	inputItems := translatorcommon.NewRawArrayItems(messages.Get("#").Int())
 	if messages.IsArray() {
 		arr := messages.Array()
+		// Reserve caller IDs before allocating missing or shortened IDs in any batch.
+		usedCallIDs := make(map[string]struct{})
+		for _, msg := range arr {
+			if msg.Get("role").String() != "assistant" {
+				continue
+			}
+			for _, tc := range msg.Get("tool_calls").Array() {
+				switch tc.Get("type").String() {
+				case "function", "custom":
+					if id := tc.Get("id").String(); id != "" {
+						usedCallIDs[id] = struct{}{}
+					}
+				}
+			}
+		}
 		for i := 0; i < len(arr); i++ {
 			m := arr[i]
 			role := m.Get("role").String()
@@ -153,23 +162,10 @@ func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 					continue
 				}
 
-				pendingIndex := -1
-				for index := range pendingToolCalls {
-					pendingCall := &pendingToolCalls[index]
-					if pendingCall.consumed {
-						continue
-					}
-					if toolCallID == "" || pendingCall.sourceCallID == toolCallID || pendingCall.callID == toolCallID {
-						pendingIndex = index
-						break
-					}
-				}
-
-				if pendingIndex < 0 {
+				pendingCall := pending.take(toolCallID)
+				if pendingCall == nil {
 					continue
 				}
-				pendingCall := &pendingToolCalls[pendingIndex]
-				pendingCall.consumed = true
 				toolCallID = pendingCall.callID
 				outputType := "function_call_output"
 				if pendingCall.callType == "custom" {
@@ -183,8 +179,8 @@ func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 				inputItems = append(inputItems, toolOutput)
 
 			default:
-				// A new conversational message starts a new tool-call batch.
-				pendingToolCalls = nil
+				// Missing IDs can be matched by position only in the current batch.
+				pending.batch = nil
 				ambiguousToolCallIDs = map[string]struct{}{}
 
 				// Handle regular messages
@@ -288,18 +284,17 @@ func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 					if toolCalls.Exists() && toolCalls.IsArray() {
 						toolCallsArr := toolCalls.Array()
 						callIDCounts := map[string]int{}
-						usedCallIDs := map[string]struct{}{}
 						for _, tc := range toolCallsArr {
 							_, _, _, valid := resolveToolCall(tc)
 							callID := tc.Get("id").String()
 							if valid && callID != "" {
 								callIDCounts[callID]++
-								usedCallIDs[callID] = struct{}{}
 							}
 						}
 						for callID, count := range callIDCounts {
 							if count > 1 {
 								ambiguousToolCallIDs[callID] = struct{}{}
+								pending.invalidate(callID)
 							}
 						}
 
@@ -336,7 +331,7 @@ func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 								}
 								usedCallIDs[callID] = struct{}{}
 							}
-							pendingToolCalls = append(pendingToolCalls, pendingToolCall{
+							pending.add(&pendingToolCall{
 								callID:       callID,
 								sourceCallID: sourceCallID,
 								callType:     toolCallType,
