@@ -1441,8 +1441,9 @@ func hasModelError(auth *Auth, now time.Time) bool {
 }
 
 type accountCooldownObservation struct {
-	observedAt time.Time
-	deadline   time.Time
+	observedAt   time.Time
+	deadline     time.Time
+	unauthorized bool
 }
 
 func resultMayClearAccountCooldown(result Result, auth *Auth, now time.Time) bool {
@@ -2136,7 +2137,10 @@ func applyAuthFailureState(auth *Auth, resultErr *Error, retryAfter *time.Durati
 		if deadline.IsZero() {
 			auth.accountCooldown = accountCooldownObservation{}
 		} else {
-			auth.accountCooldown = accountCooldownObservation{observedAt: now, deadline: deadline}
+			auth.accountCooldown = accountCooldownObservation{
+				observedAt: now, deadline: deadline,
+				unauthorized: isUnauthorizedState(resultErr, ""),
+			}
 		}
 	}()
 	auth.Unavailable = true

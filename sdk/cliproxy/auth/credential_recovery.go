@@ -44,6 +44,16 @@ func isUnauthorizedState(lastError *Error, message string) bool {
 	return strings.EqualFold(strings.TrimSpace(message), "unauthorized")
 }
 
+// accountUnauthorizedDeadline identifies a direct account failure, as distinct
+// from the auth summary of one or more failing models.
+func (auth *Auth) accountUnauthorizedDeadline(now time.Time) time.Time {
+	if auth.accountCooldown.unauthorized && auth.Unavailable && auth.NextRetryAfter.After(now) &&
+		isUnauthorizedState(auth.LastError, auth.StatusMessage) {
+		return auth.NextRetryAfter
+	}
+	return time.Time{}
+}
+
 // remainingUnauthorizedCooldown retains quota and any deadline that could not
 // have been created by the fixed 401 cooldown. A longer retained deadline may
 // belong to an earlier capacity or model-support failure.
@@ -125,6 +135,7 @@ func clearUnauthorizedAuthState(auth *Auth, now time.Time) bool {
 	unauthorized := isUnauthorizedState(auth.LastError, auth.StatusMessage)
 	next, blocked := remainingUnauthorizedCooldown(auth.NextRetryAfter, auth.NonUnauthorizedRetryAfter, auth.UpdatedAt, auth.Quota, now)
 	changed := len(clearUnauthorizedModelStates(auth, now)) > 0
+	auth.accountCooldown.unauthorized = false
 	if !unauthorized {
 		return changed
 	}

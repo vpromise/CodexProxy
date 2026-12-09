@@ -314,11 +314,15 @@ func (m *Manager) ReconcileRegistryModelStates(ctx context.Context, authID strin
 			if globalReg.ClientRegistrationEpoch(authID) == regEpoch {
 				auth.ModelStates = candidateAuth.ModelStates
 				if candidateChanged {
-					updateAggregatedAvailability(auth, now)
-					if !auth.Disabled && auth.Status != StatusDisabled && !hasModelError(auth, now) {
-						auth.LastError = nil
-						auth.StatusMessage = ""
-						auth.Status = StatusActive
+					// An account block survives changes to the models served by that account.
+					credentialQuota := auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now)
+					if auth.accountUnauthorizedDeadline(now).IsZero() && !credentialQuota {
+						updateAggregatedAvailability(auth, now)
+						if !auth.Disabled && auth.Status != StatusDisabled && !hasModelError(auth, now) {
+							auth.LastError = nil
+							auth.StatusMessage = ""
+							auth.Status = StatusActive
+						}
 					}
 					auth.Generation++
 					auth.UpdatedAt = now
