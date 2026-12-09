@@ -600,6 +600,156 @@ func TestClaudeNativeValidationPreservesUpstreamResponse(t *testing.T) {
 	}
 }
 
+func TestClaudeNativeOAuthPreservesCallerBody(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	executor := NewClaudeExecutor(cfg)
+	const model = "claude-sonnet-4-6"
+	for _, path := range []string{"execute", "stream", "count"} {
+		for _, tc := range []struct {
+			name, fields string
+		}{
+			{name: "no metadata"},
+			{name: "caller metadata", fields: `,"metadata":{"user_id":"caller-owned"}`},
+			{name: "caller billing block", fields: `,"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=0.0.0; cc_entrypoint=fixture; cch=abcde;"}]`},
+		} {
+			if path == "count" && tc.name == "caller metadata" {
+				continue
+			}
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				upstream := &midSystemUpstream{}
+				auth := &cliproxyauth.Auth{
+					Attributes: map[string]string{"api_key": "sk-ant-oat01-fixture"},
+					Metadata:   claudeOAuthTestMetadata(),
+				}
+				fields := tc.fields
+				if path != "count" {
+					fields += `,"max_tokens":128`
+				}
+				body := []byte(`{ "model": "claude-sonnet-4-6", "messages": [{"role":"user","content":"hello"}]` + fields + ` }`)
+				want := body
+				if path == "stream" {
+					want, _ = sjson.SetBytes(body, "stream", true)
+				}
+				err := runFinalThinkingExecutor(path, executor, upstream.context(t, nil), auth, cliproxyexecutor.Request{Model: model, Payload: body})
+				if err != nil || !upstream.called {
+					t.Fatalf("dispatch: called=%t err=%v", upstream.called, err)
+				}
+				if string(upstream.body) != string(want) {
+					t.Errorf("upstream request body = %s, want %s", upstream.body, want)
+				}
+			})
+		}
+	}
+}
+
+func TestClaudeNativePreservesThinkingControlsAndResolvesAdvisorModel(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	ex := NewClaudeExecutor(cfg)
+	const model = "claude-sonnet-4-6"
+	const payload = `{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hello"}],"thinking":{"type":"disabled"},"output_config":{"effort":"high"},"tools":[{"type":"advisor_20260301","name":"advisor","model":"claude-opus-5-5(high)"}]}`
+	for _, path := range []string{"execute", "stream", "count"} {
+		t.Run(path, func(t *testing.T) {
+			up := &midSystemUpstream{}
+			body := []byte(payload)
+			if path != "count" {
+				body, _ = sjson.SetBytes(body, "max_tokens", 128)
+			}
+			if err := runFinalThinkingExecutor(path, ex, up.context(t, nil), midSystemAuth(), cliproxyexecutor.Request{Model: model, Payload: body}); err != nil {
+				t.Fatal(err)
+			}
+			for field, want := range map[string]string{
+				"thinking.type": "disabled", "output_config.effort": "high", "tools.0.model": "claude-opus-5-5",
+			} {
+				if got := gjson.GetBytes(up.body, field).String(); got != want {
+					t.Errorf("upstream %s = %q, want %q", field, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCustomNativeClaudeMessagesLeavesThinkingDefaultsToUpstream(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	ex := NewClaudeExecutor(cfg)
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fixture-key", "base_url": "https://messages.example"}}
+	const model = "claude-opus-5-5"
+	for _, path := range []string{"execute", "stream"} {
+		for _, fields := range []string{"", `,"thinking":{"type":"adaptive"}`} {
+			body := []byte(`{"model":"claude-opus-5-5","max_tokens":128,"messages":[{"role":"user","content":"hello"}]` + fields + `}`)
+			up := &midSystemUpstream{}
+			if err := runFinalThinkingExecutor(path, ex, up.context(t, nil), auth, cliproxyexecutor.Request{Model: model, Payload: body}); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := gjson.GetBytes(up.body, "thinking").Raw, gjson.GetBytes(body, "thinking").Raw; got != want {
+				t.Errorf("%s: upstream thinking = %q, want %q", path, got, want)
+			}
+		}
+	}
+}
+
+func TestClaudeNativeStreamForwardsCurrentUpstreamSignature(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.ClaudeCode.NativeAPICompatibility = true
+	ex := NewClaudeExecutor(cfg)
+	auth := &cliproxyauth.Auth{
+		Attributes: map[string]string{"api_key": "sk-ant-oat01-fixture"},
+		Metadata:   claudeOAuthTestMetadata(),
+	}
+	const model = "claude-sonnet-4-6"
+	const request = `{"model":"claude-sonnet-4-6","max_tokens":128,"stream":true,"messages":[{"role":"user","content":"Use the tool."}]}`
+	const continuation = `{"model":"claude-sonnet-4-6","max_tokens":128,"stream":true,"messages":[{"role":"user","content":"Use the tool."},{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"Upstream/Current+A="},{"type":"tool_use","id":"toolu_fixture","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"OK"}]}]}`
+	const signatureFrame = `data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"Upstream/Current+A="}}`
+	const stream = "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_fixture\",\"model\":\"claude-sonnet-4-6\",\"content\":[]}}\n\n" +
+		"data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n" +
+		signatureFrame + "\n\n" +
+		"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"data: {\"type\":\"message_stop\"}\n\n"
+	for _, turn := range []struct {
+		payload, signature string
+	}{
+		{request, "Upstream/Current+A="},
+		{continuation, "Upstream/Current+B="},
+	} {
+		upstreamStream := strings.Replace(stream, "Upstream/Current+A=", turn.signature, 1)
+		wantFrame := strings.Replace(signatureFrame, "Upstream/Current+A=", turn.signature, 1)
+		transport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			if got := string(body); got != turn.payload {
+				t.Errorf("upstream body = %s, want %s", got, turn.payload)
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       io.NopCloser(strings.NewReader(upstreamStream)),
+				Request:    req,
+			}, nil
+		})
+		ctx := context.WithValue(context.Background(), "cliproxy.roundtripper", http.RoundTripper(transport))
+		req := cliproxyexecutor.Request{Model: model, Payload: []byte(turn.payload)}
+		opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Stream: true}
+		result, err := ex.ExecuteStream(ctx, auth, req, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var delivered strings.Builder
+		for chunk := range result.Chunks {
+			if chunk.Err != nil {
+				t.Fatal(chunk.Err)
+			}
+			delivered.Write(chunk.Payload)
+		}
+		if output := delivered.String(); strings.Count(output, wantFrame) != 1 || strings.Count(output, `"type":"signature_delta"`) != 1 {
+			t.Fatalf("expected one unmodified upstream signature, got %s", delivered.String())
+		}
+	}
+}
+
 func TestCustomNativeClaudeMessagesKeepCallerFields(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.ClaudeCode.NativeAPICompatibility = true

@@ -86,6 +86,8 @@ claude-code:
   # On custom endpoints token counting remains local. For Claude model IDs,
   # unpublished beta names must be explicitly enabled in the channel's Anthropic-Beta header.
   # Credential cloak settings (including always and strict-mode) have no effect on those requests.
+  # Native Messages also retains caller identity metadata, billing fields, and signed thinking blocks.
+  # The gateway does not add identity metadata, recompute CCH, or supply a missing max_tokens in this mode.
   # Payload rules targeting system or messages on these requests stop dispatch.
   # Omitting this setting retains the legacy default.
   native-api-compatibility: true

@@ -99,9 +99,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	}
 	nativeThinkingWire := bytes.Clone(body)
 
-	// Native custom models own their thinking controls. An explicit model
+	// Native Messages callers own their thinking controls. An explicit model
 	// suffix still requests canonical rendering.
-	if !customNative || claudeModelHasThinkingSuffix(req, opts) {
+	if !nativeWire || claudeModelHasThinkingSuffix(req, opts) {
 		body, err = applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
 		if err != nil {
 			return resp, err
@@ -236,11 +236,10 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		isProbeOrHelper,
 	)
 	if customNative {
-		body, err = helps.PrepareCustomNativeClaudeMessages(originalPayload, body, incomingHeaders, auth.Attributes)
-		if err != nil {
+		if err = helps.ValidateCustomNativeClaudeMessages(originalPayload, body, incomingHeaders, auth.Attributes); err != nil {
 			return resp, err
 		}
-	} else {
+	} else if !nativeWire {
 		body = ensureModelMaxTokens(body, baseModel)
 	}
 
@@ -273,10 +272,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	}
 	// Payload rules and other request processing may rewrite stream. Keep the
 	// upstream body, transport headers, and response parser on one authority.
-	// Native non-stream Haiku helper requests omit stream rather than sending
-	// false, so preserve that measured wire shape when the transport agrees.
+	// An omitted stream flag already means a non-streaming Messages request.
 	streamField := gjson.GetBytes(body, "stream")
-	if !nativeHelperProfile || streamField.Exists() || upstreamStream {
+	if streamField.Exists() || upstreamStream || (!nativeWire && !nativeHelperProfile) {
 		body = helps.SetBoolIfDifferent(body, "stream", upstreamStream)
 	}
 
@@ -300,10 +298,10 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			bodyForUpstream, oauthToolNamesReverseMap = prepareClaudeOAuthToolNamesForUpstream(bodyForUpstream, mcpAliases)
 		}
 	}
-	if !customNative {
+	if !nativeWire {
 		bodyForUpstream = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, bodyForUpstream, baseModel, strictMessages || preserveNativePrefix || helps.APIKeyModelIsCompat(req))
 	}
-	if fp.ApplyCLIIdentity {
+	if !nativeWire && fp.ApplyCLIIdentity {
 		bodyForUpstream, err = applyClaudeCLIIdentity(bodyForUpstream, auth, apiKey, claudeSessionID, fp.SynthesizeIdentity)
 		if err != nil {
 			return resp, err
@@ -369,7 +367,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		return resp, errHeaders
 	}
 	// Caller-owned API-key and delegated profiles retain their own attribution.
-	if fp.ProfileClaudeCodeCLI || cloaked {
+	if !nativeWire && (fp.ProfileClaudeCodeCLI || cloaked) {
 		refreshBilling := cloaked || claudeBillingFingerprintMessageText(nativeThinkingWire) != claudeBillingFingerprintMessageText(bodyForUpstream)
 		bodyForUpstream, err = finalizeClaudeRequestFingerprint(httpReq, bodyForUpstream, cchSigning, refreshBilling)
 		if err != nil {

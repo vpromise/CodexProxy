@@ -101,9 +101,9 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	}
 	nativeThinkingWire := bytes.Clone(body)
 
-	// Native custom models own their thinking controls. An explicit model
+	// Native Messages callers own their thinking controls. An explicit model
 	// suffix still requests canonical rendering.
-	if !customNative || claudeModelHasThinkingSuffix(req, opts) {
+	if !nativeWire || claudeModelHasThinkingSuffix(req, opts) {
 		body, err = applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
 		if err != nil {
 			return nil, err
@@ -238,11 +238,10 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		isProbeOrHelper,
 	)
 	if customNative {
-		body, err = helps.PrepareCustomNativeClaudeMessages(originalPayload, body, incomingHeaders, auth.Attributes)
-		if err != nil {
+		if err = helps.ValidateCustomNativeClaudeMessages(originalPayload, body, incomingHeaders, auth.Attributes); err != nil {
 			return nil, err
 		}
-	} else {
+	} else if !nativeWire {
 		body = ensureModelMaxTokens(body, baseModel)
 	}
 
@@ -294,10 +293,10 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			bodyForUpstream, oauthToolNamesReverseMap = prepareClaudeOAuthToolNamesForUpstream(bodyForUpstream, mcpAliases)
 		}
 	}
-	if !customNative {
+	if !nativeWire {
 		bodyForUpstream = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, bodyForUpstream, baseModel, strictMessages || preserveNativePrefix || helps.APIKeyModelIsCompat(req))
 	}
-	if fp.ApplyCLIIdentity {
+	if !nativeWire && fp.ApplyCLIIdentity {
 		bodyForUpstream, err = applyClaudeCLIIdentity(bodyForUpstream, auth, apiKey, claudeSessionID, fp.SynthesizeIdentity)
 		if err != nil {
 			return nil, err
@@ -363,7 +362,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		return nil, errHeaders
 	}
 	// Caller-owned API-key and delegated profiles retain their own attribution.
-	if fp.ProfileClaudeCodeCLI || cloaked {
+	if !nativeWire && (fp.ProfileClaudeCodeCLI || cloaked) {
 		refreshBilling := cloaked || claudeBillingFingerprintMessageText(nativeThinkingWire) != claudeBillingFingerprintMessageText(bodyForUpstream)
 		bodyForUpstream, err = finalizeClaudeRequestFingerprint(httpReq, bodyForUpstream, cchSigning, refreshBilling)
 		if err != nil {

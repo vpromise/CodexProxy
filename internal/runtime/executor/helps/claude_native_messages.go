@@ -11,7 +11,6 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	"github.com/tidwall/gjson"
-	"github.com/tidwall/sjson"
 )
 
 type nativeMessagesInputError string
@@ -20,19 +19,18 @@ func (e nativeMessagesInputError) Error() string       { return string(e) }
 func (nativeMessagesInputError) StatusCode() int       { return http.StatusBadRequest }
 func (nativeMessagesInputError) IsRequestScoped() bool { return true }
 
-// PrepareCustomNativeClaudeMessages applies the documented Messages contract on
-// gateways that otherwise accept invalid requests or opt callers into summaries.
-// First-party endpoints perform their own validation, including private betas.
-func PrepareCustomNativeClaudeMessages(original, body []byte, headers http.Header, attrs map[string]string) ([]byte, error) {
+// ValidateCustomNativeClaudeMessages checks the Messages contract for custom
+// gateways. The caller and the upstream own the thinking settings.
+func ValidateCustomNativeClaudeMessages(original, body []byte, headers http.Header, attrs map[string]string) error {
 	model := customClaudeModel(gjson.GetBytes(body, "model").String())
 	if model == "" {
-		return body, nil
+		return nil
 	}
 	if err := validateCustomClaudeBetas(headers, attrs); err != nil {
-		return nil, err
+		return err
 	}
 	if !gjson.GetBytes(original, "max_tokens").Exists() || !gjson.GetBytes(body, "max_tokens").Exists() {
-		return nil, nativeMessagesInputError("max_tokens: Field required")
+		return nativeMessagesInputError("max_tokens: Field required")
 	}
 	for i, message := range gjson.GetBytes(body, "messages").Array() {
 		if message.Get("role").String() != "assistant" || !message.Get("content").IsArray() {
@@ -45,37 +43,15 @@ func PrepareCustomNativeClaudeMessages(original, body []byte, headers http.Heade
 			signature := block.Get("signature")
 			switch {
 			case !signature.Exists():
-				return nil, nativeMessagesInputError(fmt.Sprintf("messages.%d.content.%d.thinking.signature: Field required", i, j))
+				return nativeMessagesInputError(fmt.Sprintf("messages.%d.content.%d.thinking.signature: Field required", i, j))
 			case signature.Type == gjson.String && signature.Str == "":
-				return nil, nativeMessagesInputError(fmt.Sprintf("messages.%d.content.%d: Invalid `signature` in `thinking` block", i, j))
+				return nativeMessagesInputError(fmt.Sprintf("messages.%d.content.%d: Invalid `signature` in `thinking` block", i, j))
 			}
 			// Non-empty signatures are opaque. Only the issuer can verify them.
 		}
 	}
 
-	thinking := gjson.GetBytes(body, "thinking")
-	if err := validateCustomClaudeThinkingBudget(model, thinking); err != nil {
-		return nil, err
-	}
-	if thinking.Get("display").Exists() {
-		return body, nil
-	}
-	kind := thinking.Get("type").String()
-	if onByDefault, known := customClaudeAdaptiveModelDefaults[model]; known {
-		if onByDefault && !thinking.Exists() {
-			return sjson.SetRawBytes(body, "thinking", []byte(`{"type":"adaptive","display":"omitted"}`))
-		}
-		if kind == "adaptive" {
-			return sjson.SetBytes(body, "thinking.display", "omitted")
-		}
-		return body, nil
-	}
-	// These models default to summarized only when thinking is enabled.
-	// https://platform.claude.com/docs/en/build-with-claude/thinking#controlling-thinking-display
-	if (model == "claude-haiku-4-5" && kind == "enabled") || (model == "claude-sonnet-4-6" && (kind == "enabled" || kind == "adaptive")) {
-		return sjson.SetBytes(body, "thinking.display", "summarized")
-	}
-	return body, nil
+	return validateCustomClaudeThinkingBudget(model, gjson.GetBytes(body, "thinking"))
 }
 
 // ValidateCustomClaudeTokenCount checks caller controls before local estimation.
@@ -113,26 +89,25 @@ func customClaudeModel(id string) string {
 	return strings.ReplaceAll(model, ".", "-")
 }
 
-// These models reject manual extended thinking and default to omitted display
-// in adaptive mode. The value specifies whether thinking is on by default.
-var customClaudeAdaptiveModelDefaults = map[string]bool{
-	"claude-opus-4-7":   false,
-	"claude-opus-4-8":   false,
-	"claude-sonnet-5":   true,
-	"claude-opus-5":     true,
-	"claude-fable-5":    true,
-	"claude-fable-5-1":  true,
-	"claude-fable-5-2":  true,
-	"claude-haiku-5-5":  true,
-	"claude-sonnet-5-5": true,
-	"claude-opus-5-5":   true,
+// These models reject manual extended thinking.
+var customClaudeAdaptiveOnlyModels = map[string]struct{}{
+	"claude-opus-4-7":   {},
+	"claude-opus-4-8":   {},
+	"claude-sonnet-5":   {},
+	"claude-opus-5":     {},
+	"claude-fable-5":    {},
+	"claude-fable-5-1":  {},
+	"claude-fable-5-2":  {},
+	"claude-haiku-5-5":  {},
+	"claude-sonnet-5-5": {},
+	"claude-opus-5-5":   {},
 }
 
 func validateCustomClaudeThinkingBudget(model string, thinking gjson.Result) error {
 	if thinking.Get("type").String() != "enabled" {
 		return nil
 	}
-	if _, known := customClaudeAdaptiveModelDefaults[model]; known {
+	if _, known := customClaudeAdaptiveOnlyModels[model]; known {
 		// https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting
 		return nativeMessagesInputError(`"thinking.type.enabled" is not supported for this model. Use "thinking.type.adaptive" and "output_config.effort" to control thinking behavior.`)
 	}

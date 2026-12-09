@@ -177,9 +177,12 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		return cliproxyexecutor.Response{}, errThread
 	}
 	nativeThinkingWire := bytes.Clone(body)
-	body, errThinking := applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
-	if errThinking != nil {
-		return cliproxyexecutor.Response{}, errThinking
+	if !nativeWire || claudeModelHasThinkingSuffix(req, opts) {
+		var errThinking error
+		body, errThinking = applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
+		if errThinking != nil {
+			return cliproxyexecutor.Response{}, errThinking
+		}
 	}
 	if !nativeWire && rebuildMidSystemMessageEnabled(e.cfg, auth) {
 		body = rebuildMidSystemMessagesToTopLevel(body)
@@ -224,7 +227,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		body, _ = prepareClaudeOAuthToolNamesForUpstream(body, mcpAliases)
 	}
 	body = helps.NormalizeClaudeAdvisorToolModels(body)
-	body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, nativeWire || preserveNativePrefix || helps.APIKeyModelIsCompat(req))
+	if !nativeWire {
+		body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, preserveNativePrefix || helps.APIKeyModelIsCompat(req))
+	}
 	// Two different reasons converge on the same deletions, and they must stay
 	// separable.
 	//
