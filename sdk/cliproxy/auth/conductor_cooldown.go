@@ -300,10 +300,17 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 	}
 	m.mu.RLock()
 	store := m.cooldownStore
-	m.mu.RUnlock()
 	if store == nil {
+		m.mu.RUnlock()
 		return nil
 	}
+	revisions := make(map[string]cooldownRestoreRevision, len(m.auths))
+	for id, auth := range m.auths {
+		if auth != nil {
+			revisions[id] = auth.cooldownRestoreRevision()
+		}
+	}
+	m.mu.RUnlock()
 	records, errLoad := store.Load(ctx)
 	if errLoad != nil {
 		return errLoad
@@ -322,14 +329,14 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 			authLevelRecords = append(authLevelRecords, record)
 			continue
 		}
-		if m.restoreCooldownRecordLocked(record, now) {
+		if m.restoreCooldownRecordLocked(record, now, cooldownRestoreRevision{}) {
 			if auth := m.auths[strings.TrimSpace(record.AuthID)]; auth != nil {
 				snapshotsByID[auth.ID] = auth.Clone()
 			}
 		}
 	}
 	for _, record := range authLevelRecords {
-		if m.restoreCooldownRecordLocked(record, now) {
+		if m.restoreCooldownRecordLocked(record, now, revisions[strings.TrimSpace(record.AuthID)]) {
 			if auth := m.auths[strings.TrimSpace(record.AuthID)]; auth != nil {
 				snapshotsByID[auth.ID] = auth.Clone()
 			}
@@ -346,7 +353,7 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) restoreCooldownRecordLocked(record CooldownStateRecord, now time.Time) bool {
+func (m *Manager) restoreCooldownRecordLocked(record CooldownStateRecord, now time.Time, revision cooldownRestoreRevision) bool {
 	authID := strings.TrimSpace(record.AuthID)
 	if authID == "" || record.NextRetryAfter.IsZero() || !record.NextRetryAfter.After(now) {
 		return false
@@ -361,13 +368,35 @@ func (m *Manager) restoreCooldownRecordLocked(record CooldownStateRecord, now ti
 	}
 	reason := strings.TrimSpace(record.Reason)
 	model := strings.TrimSpace(record.Model)
+	accountUnauthorized := model == "" && isUnauthorizedState(record.LastError, reason)
+	if accountUnauthorized && (revision != auth.cooldownRestoreRevision() ||
+		record.UnauthorizedCredentialFingerprint == "" ||
+		record.UnauthorizedCredentialFingerprint != accountCooldownCredentialFingerprint(auth)) {
+		// Legacy or stale credentials cannot authorize restoring the 401.
+		// Keep only independently established quota or transport deadlines.
+		record.LastError = nil
+		reason = "cooldown"
+		record.NextRetryAfter = record.NonUnauthorizedRetryAfter
+		if record.Quota.Exceeded && record.Quota.NextRecoverAt.After(now) {
+			reason = record.Quota.Reason
+			if record.Quota.NextRecoverAt.After(record.NextRetryAfter) {
+				record.NextRetryAfter = record.Quota.NextRecoverAt
+			}
+		} else {
+			applyCooldownFields(&record.Quota, QuotaState{})
+		}
+		if !record.NextRetryAfter.After(now) {
+			return false
+		}
+		accountUnauthorized = false
+	}
 	quota := record.Quota
 	if quota.Exceeded && quota.NextRecoverAt.IsZero() {
 		quota.NextRecoverAt = record.NextRetryAfter
 	}
 
 	if model == "" {
-		auth.accountCooldown = accountCooldownObservation{}
+		auth.accountCooldown = accountCooldownObservation{unauthorized: accountUnauthorized}
 		auth.Unavailable = true
 		auth.Status = StatusError
 		auth.NextRetryAfter = record.NextRetryAfter
@@ -650,6 +679,7 @@ func cooldownStateRecordEqual(a, b CooldownStateRecord) bool {
 	if a.Provider != b.Provider ||
 		a.AuthID != b.AuthID ||
 		a.AuthFile != b.AuthFile ||
+		a.UnauthorizedCredentialFingerprint != b.UnauthorizedCredentialFingerprint ||
 		a.Model != b.Model ||
 		a.Status != b.Status ||
 		a.Reason != b.Reason ||
@@ -683,7 +713,7 @@ func authCooldownStateRecord(auth *Auth, now time.Time) (CooldownStateRecord, bo
 	if auth == nil || !auth.Unavailable || auth.NextRetryAfter.IsZero() || !auth.NextRetryAfter.After(now) {
 		return CooldownStateRecord{}, false
 	}
-	return CooldownStateRecord{
+	record := CooldownStateRecord{
 		Provider:                  strings.TrimSpace(auth.Provider),
 		AuthID:                    auth.ID,
 		AuthFile:                  cooldownAuthFile(auth),
@@ -694,7 +724,11 @@ func authCooldownStateRecord(auth *Auth, now time.Time) (CooldownStateRecord, bo
 		Quota:                     cooldownFieldsOf(auth.Quota),
 		LastError:                 cloneError(auth.LastError),
 		UpdatedAt:                 auth.UpdatedAt,
-	}, true
+	}
+	if !auth.accountUnauthorizedDeadline(now).IsZero() {
+		record.UnauthorizedCredentialFingerprint = accountCooldownCredentialFingerprint(auth)
+	}
+	return record, true
 }
 
 func modelCooldownStateRecord(auth *Auth, model string, state *ModelState, now time.Time) (CooldownStateRecord, bool) {

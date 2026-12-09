@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,17 +19,40 @@ import (
 
 // CooldownStateRecord is a persisted runtime cooldown snapshot for one auth/model pair.
 type CooldownStateRecord struct {
-	Provider                  string     `json:"provider,omitempty"`
-	AuthID                    string     `json:"auth_id"`
-	AuthFile                  string     `json:"-"`
-	Model                     string     `json:"model,omitempty"`
-	Status                    string     `json:"status,omitempty"`
-	NextRetryAfter            time.Time  `json:"next_retry_after"`
-	NonUnauthorizedRetryAfter time.Time  `json:"non_unauthorized_retry_after,omitzero"`
-	Reason                    string     `json:"reason,omitempty"`
-	Quota                     QuotaState `json:"quota,omitempty"`
-	LastError                 *Error     `json:"last_error,omitempty"`
-	UpdatedAt                 time.Time  `json:"updated_at"`
+	Provider                          string     `json:"provider,omitempty"`
+	AuthID                            string     `json:"auth_id"`
+	AuthFile                          string     `json:"-"`
+	Model                             string     `json:"model,omitempty"`
+	Status                            string     `json:"status,omitempty"`
+	NextRetryAfter                    time.Time  `json:"next_retry_after"`
+	NonUnauthorizedRetryAfter         time.Time  `json:"non_unauthorized_retry_after,omitzero"`
+	Reason                            string     `json:"reason,omitempty"`
+	Quota                             QuotaState `json:"quota,omitempty"`
+	UnauthorizedCredentialFingerprint string     `json:"unauthorized_credential_fingerprint,omitempty"`
+	LastError                         *Error     `json:"last_error,omitempty"`
+	UpdatedAt                         time.Time  `json:"updated_at"`
+}
+
+// accountCooldownCredentialFingerprint binds a stored 401 to the credential
+// material across process restarts without storing any of the secrets.
+func accountCooldownCredentialFingerprint(auth *Auth) string {
+	material := authCredentialMaterial(auth)
+	if material == [4]string{} {
+		return ""
+	}
+	values, _ := json.Marshal([5]string{auth.Provider, material[0], material[1], material[2], material[3]})
+	sum := sha256.Sum256(values)
+	return hex.EncodeToString(sum[:])
+}
+
+type cooldownRestoreRevision struct {
+	registration uint64
+	credential   uint64
+	availability uint64
+}
+
+func (auth *Auth) cooldownRestoreRevision() cooldownRestoreRevision {
+	return cooldownRestoreRevision{auth.RegistrationEpoch, auth.CredentialVersion, auth.availabilityEpoch}
 }
 
 // CooldownStateStore persists runtime cooldown state independently from auth tokens.

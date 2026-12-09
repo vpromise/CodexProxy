@@ -373,41 +373,19 @@ func CredentialsChanged(existing, incoming *Auth) bool {
 	if existing.Provider != incoming.Provider {
 		return true
 	}
-	if authAccessToken(existing) != authAccessToken(incoming) {
-		return true
+	return authCredentialMaterial(existing) != authCredentialMaterial(incoming)
+}
+
+func authCredentialMaterial(auth *Auth) [4]string {
+	idToken := authMetadataString(auth, "id_token")
+	if idToken == "" {
+		idToken = authMetadataString(auth, "idToken")
 	}
-	if authRefreshToken(existing) != authRefreshToken(incoming) {
-		return true
+	key := auth.Attributes[AttributeAPIKey]
+	if key == "" {
+		key = authMetadataString(auth, "api_key")
 	}
-	existingIDToken := authMetadataString(existing, "id_token")
-	if existingIDToken == "" {
-		existingIDToken = authMetadataString(existing, "idToken")
-	}
-	incomingIDToken := authMetadataString(incoming, "id_token")
-	if incomingIDToken == "" {
-		incomingIDToken = authMetadataString(incoming, "idToken")
-	}
-	if existingIDToken != incomingIDToken {
-		return true
-	}
-	existingKey := ""
-	if existing.Attributes != nil {
-		existingKey = existing.Attributes[AttributeAPIKey]
-	}
-	if existingKey == "" {
-		existingKey = authMetadataString(existing, "api_key")
-	}
-	incomingKey := ""
-	if incoming.Attributes != nil {
-		incomingKey = incoming.Attributes[AttributeAPIKey]
-	}
-	if incomingKey == "" {
-		incomingKey = authMetadataString(incoming, "api_key")
-	}
-	if existingKey != incomingKey {
-		return true
-	}
-	return false
+	return [4]string{authAccessToken(auth), authRefreshToken(auth), idToken, key}
 }
 
 // cloneAuthMetadataValue isolates the JSON containers that executors may update
