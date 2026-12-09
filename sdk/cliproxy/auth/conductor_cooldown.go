@@ -282,8 +282,9 @@ func (m *Manager) clearDisabledCooldownStates(cfg *internalconfig.Config) bool {
 	}
 	m.mu.Unlock()
 
-	if m.scheduler != nil {
-		for _, snapshot := range snapshots {
+	for _, snapshot := range snapshots {
+		m.publishAuthModelStates(snapshot)
+		if m.scheduler != nil {
 			m.scheduler.upsertAuth(snapshot)
 		}
 	}
@@ -344,8 +345,9 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 
-	if m.scheduler != nil {
-		for _, snapshot := range snapshotsByID {
+	for _, snapshot := range snapshotsByID {
+		m.publishAuthModelStates(snapshot)
+		if m.scheduler != nil {
 			m.scheduler.upsertAuth(snapshot)
 		}
 	}
