@@ -1,6 +1,6 @@
 # Upstream sync ledger
 
-Updated: 2026-12-08 (Asia/Shanghai). This ledger records selective backports from `router-for-me/CLIProxyAPI` into `vpromise/CodexProxy`, with their source validation and GitHub publication results.
+Updated: 2026-12-09 (Asia/Shanghai). This ledger records selective backports from `router-for-me/CLIProxyAPI` into `vpromise/CodexProxy`, with their source validation and GitHub publication results.
 
 **The reviewed upstream boundary is not a full merge boundary.** Local implementation and publication are recorded separately below. Only the selected behavior has been integrated in the indicated scope. Original upstream commits may remain outside this fork's ancestry, so GitHub's behind count is not a count of missing fixes. Published source and server deployment are separate states.
 
@@ -9,6 +9,22 @@ Updated: 2026-12-08 (Asia/Shanghai). This ledger records selective backports fro
 Maintain shared inference, protocol handling, local management and the CLI in this fork. Review upstream changes to `cmd/server` against the shared startup implementation in `sdk/command`. Keep the standalone entry point and its tests working when adapting those changes.
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
+
+## Account cooldown consistency follow-up — 2026-12-09
+
+The reviewed CPA release boundary remains [v8.1.18](https://github.com/router-for-me/CLIProxyAPI/releases/tag/v8.1.18) at `4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2`. This follow-up closes the three previously reproduced cooldown issues below. The other decisions in the earlier reviews are unchanged.
+
+| CPA source | Verified public implementation | Scope |
+| --- | --- | --- |
+| [`bb6c99c3`](https://github.com/router-for-me/CLIProxyAPI/commit/bb6c99c3dc9718cdacb431d8fa994ce4169ca7dc) | [`7bb1c903`](https://github.com/vpromise/CodexProxy/commit/7bb1c9038574a670ffab685edc8bec528903d23e) | Model reconciliation preserves a direct, active account 401 and an active credential quota, including the existing deadline and error state. A surviving model cannot bypass the direct 401 through its model-specific state. Retired model state is pruned. Custom provider-key rules are outside this batch. |
+| [`4957c31c`](https://github.com/router-for-me/CLIProxyAPI/commit/4957c31ca23a84e3431cef2ecfe00b01c00154c7) | [`138916ef`](https://github.com/vpromise/CodexProxy/commit/138916ef032e9e7e9426fb230644f96d9914847e) | An account-level 401 must match a persisted credential fingerprint and the in-process registration, credential and availability revisions captured before loading. Legacy or mismatched 401 records restore only separately recorded, unexpired quota or non-401 deadlines. The fingerprint is optional JSON in the existing store. It contains no plaintext token or key. |
+| [`0cf8a35f`](https://github.com/router-for-me/CLIProxyAPI/commit/0cf8a35fff9dea721bfc9e55f757f58bc4bbf7f2) | [`55983f79`](https://github.com/vpromise/CodexProxy/commit/55983f794ab8617038895867dca601ef328f46eb) | Cooldown restoration and config-driven clearing publish through the existing registry projection and scheduler paths. A late publication reads current manager state. Existing catalog visibility rules continue to apply. |
+
+Each new regression reproduced its defect on the preceding implementation. The three regression suites then passed ten consecutive runs. Go 1.27.4 on Darwin arm64 passed 4,456 top-level tests in 73 packages, with 21 packages containing no tests. Race checks passed 1,063 top-level tests in five packages. Targeted vet and Darwin arm64 (CGO enabled) and Linux amd64 (CGO disabled) standalone builds passed. A disposable PostgreSQL 17 instance exercised the auth store tests, and the two optional replay integration tests passed in a separate run against that instance.
+
+The Darwin runner could bind `127.0.0.1` and returned errno 49 for `127.0.0.2`. The two source-binding tests were excluded from the Darwin full command, and two related subtests skipped on this host. No Linux runtime test of those cases was run in this batch. Live public egress and external ClientHello capture were not enabled.
+
+The tested source tree was `f668b8e503d81915eb5bcffba6229ab2b4ab1dc1`. The SHA-256 of the tracked file checksum manifest was `167d110bdeafa43cbd4977ee3e5130caac6ddc2e79b7581a490d838bd2a0191a` and matched after verification. The public `main` push at `55983f794ab8617038895867dca601ef328f46eb` was verified with Git over SSH and the GitHub branch API. The GitHub API reported zero Actions runs, check runs and individual commit statuses at that implementation SHA.
 
 ## CPA v8.1.18 review — 2026-12-08
 
