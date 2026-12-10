@@ -65,7 +65,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
 	customNative := e.customNativeMessages(auth, req, from, baseURL)
 	nativeWire := customNative || e.useNativeMessages(strictMessages)
-	controls := callerClaudeMessageControls(originalPayload, strictMessages)
+	controls := callerClaudeMessageControls(originalPayload, strictMessages, nativeWire)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	callerSkippedCache := strictMessages && countCacheControls(originalPayload) == 0
 	blockCacheSingleTurn := singleUserTurn && !callerSkippedCache && !gjson.GetBytes(originalPayload, "cache_control").Exists()
@@ -89,7 +89,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	}
 
 	isCompat := helps.APIKeyModelIsCompat(req)
-	originalTranslated, body, errTranslate := helps.TranslateRequestPairWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, originalPayload, req.Payload, true, isCompat, e.Identifier())
+	originalTranslated, body, errTranslate := helps.TranslateRequestPairWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, originalPayload, req.Payload, true, isCompat, e.toolSchemaNormalizationTarget(nativeWire))
 	if errTranslate != nil {
 		return nil, errTranslate
 	}
@@ -250,7 +250,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
 		validation.Stream = true
-		if err := validateNativeClaudeMessages(controls.forLocalValidation(originalPayload), body, req, finalModel, validation, touchedPayloadPaths); err != nil {
+		if err := controls.validateNativeClaudeMessages(originalPayload, body, req, finalModel, validation, touchedPayloadPaths); err != nil {
 			return nil, err
 		}
 	}
@@ -272,6 +272,10 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		ownsCacheControl := shouldEnsureCacheControl(body, cloaked, nativePassthrough)
 		body = prepareClaudeCacheControlForUpstream(body, nativeThinkingWire, incomingHeaders, ownsCacheControl, fp.ProfileClaudeCodeCLI, isProbeOrHelper)
 	}
+
+	// ExecuteStream consumes SSE even when the SDK caller omitted the wire
+	// flag or a payload rule changed it.
+	body = helps.SetBoolIfDifferent(body, "stream", true)
 
 	// Extract betas from body and convert to header
 	var extraBetas []string

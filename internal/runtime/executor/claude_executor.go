@@ -280,6 +280,13 @@ func (e *ClaudeExecutor) prepareClaudeThreadBetas(ctx context.Context, request *
 
 func (e *ClaudeExecutor) Identifier() string { return "claude" }
 
+func (e *ClaudeExecutor) toolSchemaNormalizationTarget(nativeWire bool) string {
+	if nativeWire {
+		return ""
+	}
+	return e.Identifier()
+}
+
 func (e *ClaudeExecutor) upstreamRequestLogProvider() string {
 	if provider := strings.TrimSpace(e.requestLogProvider); provider != "" {
 		return provider

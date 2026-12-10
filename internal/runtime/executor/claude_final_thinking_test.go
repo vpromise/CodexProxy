@@ -566,7 +566,12 @@ func TestClaudeNativeValidationInputsReachUpstream(t *testing.T) {
 
 func TestClaudeNativeValidationPreservesUpstreamResponse(t *testing.T) {
 	const response = `{ "type": "error", "error": {"type":"invalid_request_error","message":"fixture changes independently of the proxy"}, "request_id": "req_fixture_response" }`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	const thinking = `{"type":"enabled","budget_tokens":0}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || gjson.GetBytes(body, "thinking").Raw != thinking {
+			t.Errorf("upstream thinking = %s, read error = %v", gjson.GetBytes(body, "thinking").Raw, err)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Request-Id", "req_fixture_response")
 		w.WriteHeader(http.StatusBadRequest)
@@ -587,16 +592,65 @@ func TestClaudeNativeValidationPreservesUpstreamResponse(t *testing.T) {
 	cfg.ClaudeCode.NativeAPICompatibility = true
 	exec := NewClaudeExecutor(cfg)
 	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fixture-native-key"}}
-	const model = "claude-sonnet-4-6"
-	for _, path := range []string{"execute", "stream", "count"} {
-		t.Run(path, func(t *testing.T) {
-			req := cliproxyexecutor.Request{Model: model, Payload: []byte(`{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hello"}],"thinking":{"type":"enabled","budget_tokens":0}}`)}
-			err := runFinalThinkingExecutor(path, exec, ctx, auth, req)
-			var rejection *cliproxyexecutor.RequestTerminatedError
-			if !errors.As(err, &rejection) || rejection.StatusCode() != 400 || string(rejection.ResponseBody()) != response || rejection.ResponseHeaders().Get("Request-Id") != "req_fixture_response" {
-				t.Fatalf("upstream validation response changed: %v", err)
-			}
-		})
+	for _, model := range []string{"claude-sonnet-4-6", "claude-opus-5-5"} {
+		for _, path := range []string{"execute", "stream", "count"} {
+			t.Run(model+"/"+path, func(t *testing.T) {
+				req := cliproxyexecutor.Request{Model: model, Payload: []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"hello"}],"thinking":` + thinking + `}`)}
+				err := runFinalThinkingExecutor(path, exec, ctx, auth, req)
+				var rejection *cliproxyexecutor.RequestTerminatedError
+				if !errors.As(err, &rejection) || rejection.StatusCode() != 400 || string(rejection.ResponseBody()) != response || rejection.ResponseHeaders().Get("Request-Id") != "req_fixture_response" {
+					t.Fatalf("upstream validation response changed: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestClaudeNativeZeroBudgetRespectsThinkingOverrides(t *testing.T) {
+	const model = "claude-opus-5-5"
+	models := []config.PayloadModelRule{{Name: "*"}}
+	for _, tc := range []struct {
+		name, suffix, wantType string
+		payload                config.PayloadConfig
+		wantError              bool
+	}{
+		{name: "model suffix", suffix: "(high)", wantType: "adaptive"},
+		{name: "override", payload: config.PayloadConfig{Override: []config.PayloadRule{{
+			Models: models, Params: map[string]any{"thinking": map[string]any{"type": "adaptive"}},
+		}}}, wantType: "adaptive"},
+		{name: "filter", payload: config.PayloadConfig{Filter: []config.PayloadFilterRule{{
+			Models: models, Params: []string{"thinking"},
+		}}}},
+		{name: "invalid override", payload: config.PayloadConfig{Override: []config.PayloadRule{{
+			Models: models, Params: map[string]any{"thinking.budget_tokens": 1024},
+		}}}, wantError: true},
+	} {
+		paths := []string{"execute", "stream"}
+		if tc.suffix != "" {
+			paths = append(paths, "count")
+		}
+		for _, path := range paths {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				cfg := &config.Config{Payload: tc.payload}
+				cfg.ClaudeCode.NativeAPICompatibility = true
+				req := cliproxyexecutor.Request{
+					Model: model + tc.suffix, Payload: []byte(`{"model":"` + model + tc.suffix + `","max_tokens":2048,"messages":[{"role":"user","content":"hello"}],"thinking":{"type":"enabled","budget_tokens":0}}`),
+				}
+				up := &midSystemUpstream{}
+				err := runFinalThinkingExecutor(path, NewClaudeExecutor(cfg), up.context(t, nil), midSystemAuth(), req)
+				if tc.wantError {
+					assertFinalThinkingRequestError(t, err, up.called)
+					return
+				}
+				if err != nil || !up.called {
+					t.Fatalf("dispatched=%t, error=%v", up.called, err)
+				}
+				thinking := gjson.GetBytes(up.body, "thinking")
+				if thinking.Exists() != (tc.wantType != "") || thinking.Get("type").String() != tc.wantType || thinking.Get("budget_tokens").Exists() {
+					t.Errorf("upstream thinking = %s, want type %q without a budget", thinking.Raw, tc.wantType)
+				}
+			})
+		}
 	}
 }
 

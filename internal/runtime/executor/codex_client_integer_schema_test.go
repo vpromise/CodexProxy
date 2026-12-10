@@ -2,16 +2,72 @@ package executor
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	"github.com/tidwall/gjson"
-	"io"
-	"net/http"
-	"net/http/httptest"
-	"testing"
+	"github.com/tidwall/sjson"
 )
+
+func TestClaudeNativeMessagesPreserveCallerToolSchema(t *testing.T) {
+	const model = "claude-sonnet-4-6"
+	const schema = `{"name":"sleep","input_schema":{"type":"object","properties":{"duration_ms":{"type":"number"}}}}`
+	req := cliproxyexecutor.Request{
+		Model: model, Payload: []byte(`{"model":"` + model + `","max_tokens":128,"messages":[{"role":"user","content":"hello"}],"tools":[` + schema + `]}`),
+	}
+	headers := http.Header{"User-Agent": {"codex-tui/1"}}
+	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "test-key", "cloak_mode": "never"}}
+	for _, tc := range []struct {
+		name, wantType string
+		native         bool
+	}{
+		{"native", "number", true},
+		{"legacy", "integer", false},
+	} {
+		cfg := &config.Config{}
+		cfg.ClaudeCode.NativeAPICompatibility = tc.native
+		executor := NewClaudeExecutor(cfg)
+		for _, path := range []string{"execute", "stream", "count"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				upstream := &midSystemUpstream{}
+				ctx := upstream.context(t, headers)
+				opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Headers: headers}
+				var err error
+				switch path {
+				case "execute":
+					_, err = executor.Execute(ctx, auth, req, opts)
+				case "stream":
+					opts.Stream = true
+					streamReq := req
+					streamReq.Payload, _ = sjson.SetBytes(req.Payload, "stream", true)
+					var result *cliproxyexecutor.StreamResult
+					result, err = executor.ExecuteStream(ctx, auth, streamReq, opts)
+					if err == nil {
+						for chunk := range result.Chunks {
+							if chunk.Err != nil {
+								t.Fatal(chunk.Err)
+							}
+						}
+					}
+				case "count":
+					_, err = executor.CountTokens(ctx, auth, req, opts)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := gjson.GetBytes(upstream.body, "tools.0.input_schema.properties.duration_ms.type").String(); got != tc.wantType {
+					t.Errorf("upstream duration_ms type = %q, want %q", got, tc.wantType)
+				}
+			})
+		}
+	}
+}
 
 func TestOpenAICompatExecutor_NormalizesToolIntegerTypesForCodexUserAgent_NonCodexTarget(t *testing.T) {
 	var gotBody []byte

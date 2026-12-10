@@ -38,11 +38,12 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 
 	// Use streaming translation to preserve function calling, except for claude.
 	stream := from != to
-	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.Identifier())
+	customNative := e.customNativeMessages(auth, req, from, baseURL)
+	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.toolSchemaNormalizationTarget(customNative))
 	if errTranslate != nil {
 		return cliproxyexecutor.Response{}, errTranslate
 	}
-	if e.customNativeMessages(auth, req, from, baseURL) {
+	if customNative {
 		if err := helps.ValidateCustomClaudeTokenCount(e.upstreamModel(baseModel), body, resolveIncomingClaudeHeaders(ctx, opts.Headers), auth.Attributes); err != nil {
 			return cliproxyexecutor.Response{}, err
 		}
@@ -152,7 +153,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
 	nativeWire := e.useNativeMessages(strictMessages)
-	controls := callerClaudeMessageControls(originalPayload, nativeWire)
+	controls := callerClaudeMessageControls(originalPayload, nativeWire, nativeWire)
 	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, upstreamModel)
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
@@ -168,7 +169,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	// Use streaming translation to preserve function calling, except for claude.
 	stream := from != to
-	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.Identifier())
+	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.toolSchemaNormalizationTarget(nativeWire))
 	if errTranslate != nil {
 		return cliproxyexecutor.Response{}, errTranslate
 	}

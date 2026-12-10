@@ -63,7 +63,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
 	customNative := e.customNativeMessages(auth, req, from, baseURL)
 	nativeWire := customNative || e.useNativeMessages(strictMessages)
-	controls := callerClaudeMessageControls(originalPayload, strictMessages)
+	controls := callerClaudeMessageControls(originalPayload, strictMessages, nativeWire)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	callerSkippedCache := strictMessages && countCacheControls(originalPayload) == 0
 	blockCacheSingleTurn := singleUserTurn && !callerSkippedCache && !gjson.GetBytes(originalPayload, "cache_control").Exists()
@@ -87,7 +87,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	}
 
 	isCompat := helps.APIKeyModelIsCompat(req)
-	originalTranslated, body, errTranslate := helps.TranslateRequestPairWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, originalPayload, req.Payload, upstreamStream, isCompat, e.Identifier())
+	originalTranslated, body, errTranslate := helps.TranslateRequestPairWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, originalPayload, req.Payload, upstreamStream, isCompat, e.toolSchemaNormalizationTarget(nativeWire))
 	if errTranslate != nil {
 		return resp, errTranslate
 	}
@@ -248,7 +248,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
 		validation.Stream = upstreamStream
-		if err := validateNativeClaudeMessages(controls.forLocalValidation(originalPayload), body, req, finalModel, validation, touchedPayloadPaths); err != nil {
+		if err := controls.validateNativeClaudeMessages(originalPayload, body, req, finalModel, validation, touchedPayloadPaths); err != nil {
 			return resp, err
 		}
 	}

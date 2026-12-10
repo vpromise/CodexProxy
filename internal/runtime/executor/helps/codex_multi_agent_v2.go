@@ -111,6 +111,7 @@ func TranslateRequestWithCodexMultiAgentV2Checked(ctx context.Context, headers h
 }
 
 // TranslateRequestWithAPIKeyModelCompatibilityChecked preserves compatibility policy and conversion errors.
+// An empty target executor skips Codex-specific tool schema normalization.
 func TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx context.Context, headers http.Header, cfg *config.Config, from, to sdktranslator.Format, model string, payload []byte, stream, isCompat bool, targetExecutor ...string) ([]byte, error) {
 	if len(targetExecutor) > 0 {
 		switch strings.ToLower(strings.TrimSpace(targetExecutor[0])) {

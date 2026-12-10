@@ -3044,6 +3044,42 @@ func TestClaudeExecutor_ExecuteOpenAINonStreamConvertsValidClaudeStream(t *testi
 	}
 }
 
+func TestClaudeNativeExecuteStreamRequestsUpstreamEvents(t *testing.T) {
+	const model = "claude-sonnet-4-6"
+	const body = `{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hello"}],"max_tokens":32}`
+	for _, name := range []string{"omitted stream", "payload rule sets false"} {
+		t.Run(name, func(t *testing.T) {
+			cfg := &config.Config{}
+			cfg.ClaudeCode.NativeAPICompatibility = true
+			payload := []byte(body)
+			if name == "payload rule sets false" {
+				payload, _ = sjson.SetBytes(payload, "stream", true)
+				cfg.Payload.Override = []config.PayloadRule{{
+					Models: []config.PayloadModelRule{{Name: model, Protocol: "claude"}},
+					Params: map[string]any{"stream": false},
+				}}
+			}
+			up := &midSystemUpstream{}
+			result, err := NewClaudeExecutor(cfg).ExecuteStream(up.context(t, nil), midSystemAuth(),
+				cliproxyexecutor.Request{Model: model, Payload: payload},
+				cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Stream: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stream bytes.Buffer
+			for chunk := range result.Chunks {
+				if chunk.Err != nil {
+					t.Fatal(chunk.Err)
+				}
+				stream.Write(chunk.Payload)
+			}
+			if gjson.GetBytes(up.body, "stream").Type != gjson.True || !strings.Contains(stream.String(), `"type":"message_stop"`) {
+				t.Fatalf("expected a completed upstream event stream, got request %s and response %s", up.body, stream.Bytes())
+			}
+		})
+	}
+}
+
 func TestClaudeExecutor_ExecuteTransportMatchesResponseFormat(t *testing.T) {
 	const model = "claude-3-5-sonnet-20241022"
 	streamResponse := strings.Join([]string{

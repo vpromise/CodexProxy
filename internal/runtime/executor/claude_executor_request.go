@@ -139,25 +139,32 @@ var claudeMessagesTrackedPayloadPaths = append(
 // These caller values must reach Anthropic unchanged. The compatibility
 // pipeline can generate a token limit or interpret a zero budget as "off".
 type claudeMessageControls struct {
+	nativeWire       bool
 	missingMaxTokens bool
 	zeroBudget       gjson.Result
 }
 
-func callerClaudeMessageControls(payload []byte, strict bool) claudeMessageControls {
+func callerClaudeMessageControls(payload []byte, strict, nativeWire bool) claudeMessageControls {
 	var controls claudeMessageControls
 	if !strict || !gjson.ParseBytes(payload).IsObject() {
 		return controls
 	}
+	controls.nativeWire = nativeWire
 	controls.missingMaxTokens = !gjson.GetBytes(payload, "max_tokens").Exists()
 	thinking := gjson.GetBytes(payload, "thinking")
-	if budget := thinking.Get("budget_tokens"); thinking.Get("type").String() == "enabled" && budget.Type == gjson.Number && budget.Num == 0 {
+	if isClaudeZeroManualBudget(thinking) {
 		controls.zeroBudget = thinking
 	}
 	return controls
 }
 
+func isClaudeZeroManualBudget(thinking gjson.Result) bool {
+	budget := thinking.Get("budget_tokens")
+	return thinking.Get("type").String() == "enabled" && budget.Type == gjson.Number && budget.Num == 0
+}
+
 func (controls claudeMessageControls) forLocalValidation(body []byte) []byte {
-	if controls.zeroBudget.Exists() {
+	if controls.zeroBudget.Exists() && (!controls.nativeWire || isClaudeZeroManualBudget(gjson.GetBytes(body, "thinking"))) {
 		body, _ = sjson.DeleteBytes(body, "thinking")
 	}
 	return body
@@ -167,7 +174,9 @@ func (controls claudeMessageControls) restoreForUpstream(body []byte) []byte {
 	if controls.missingMaxTokens {
 		body, _ = sjson.DeleteBytes(body, "max_tokens")
 	}
-	if controls.zeroBudget.Exists() {
+	// Native requests already carry the caller's budget unless a model suffix
+	// or payload rule has explicitly replaced it.
+	if !controls.nativeWire && controls.zeroBudget.Exists() {
 		body, _ = sjson.SetRawBytes(body, "thinking", []byte(controls.zeroBudget.Raw))
 	}
 	return body
@@ -267,7 +276,11 @@ func (e claudeMessagesBetaError) Error() string {
 func (claudeMessagesBetaError) StatusCode() int       { return http.StatusBadRequest }
 func (claudeMessagesBetaError) IsRequestScoped() bool { return true }
 
-func validateNativeClaudeMessages(original, rendered []byte, req cliproxyexecutor.Request, model string, options thinking.ClaudeNativeRequestOptions, touched map[string]bool) error {
+func (controls claudeMessageControls) validateNativeClaudeMessages(original, rendered []byte, req cliproxyexecutor.Request, model string, options thinking.ClaudeNativeRequestOptions, touched map[string]bool) error {
+	original = controls.forLocalValidation(original)
+	if controls.nativeWire {
+		rendered = controls.forLocalValidation(rendered)
+	}
 	// Retain caller controls removed during rendering, and use the rendered
 	// value wherever a suffix or an applied payload rule owns the field.
 	if options.ThinkingOverridden {
