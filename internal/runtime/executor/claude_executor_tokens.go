@@ -243,7 +243,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	if !nativeWire {
 		body = helps.NormalizeClaudeAdvisorToolModels(body)
-		body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, preserveNativePrefix || helps.APIKeyModelIsCompat(req))
+		// Messages preserves empty signed thinking blocks on native requests.
+		// Count the same history on caller-managed pools, including older models.
+		body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, callerCache || preserveNativePrefix || helps.APIKeyModelIsCompat(req))
 	}
 	// Two different reasons converge on the same deletions, and they must stay
 	// separable.

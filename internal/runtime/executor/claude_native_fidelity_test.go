@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
@@ -265,6 +266,42 @@ func TestClaudeCallerCachePrefixStableOnToolContinuation(t *testing.T) {
 							if gjson.GetBytes(up.body, k).Raw != gjson.GetBytes(first, k).Raw {
 								t.Errorf("%s turn %d changed %s", path, i, k)
 							}
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestClaudeCallerCacheMeteredPrompt(t *testing.T) {
+	ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
+	for _, model := range []string{"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6"} {
+		history, _ := sjson.SetBytes(buildThinkingHistoryPayload(t, []string{"signed-history"}, "question"), "model", model)
+		history, _ = sjson.SetBytes(history, "messages.1.content.0.thinking", "")
+		history, _ = sjson.SetRawBytes(history, "system", []byte(`[{"type":"text","text":"Client instructions."}]`))
+		auto, _ := sjson.SetRawBytes(history, "cache_control", []byte(`{"type":"ephemeral"}`))
+		plain, _ := sjson.SetBytes([]byte(`{"messages":[{"role":"user","content":"Reply with OK."}],"max_tokens":48}`), "model", model)
+		for _, tc := range []struct {
+			name string
+			body []byte
+		}{{"plain", plain}, {"history", history}, {"automatic", auto}} {
+			t.Run(model+"/"+tc.name, func(t *testing.T) {
+				for _, path := range []string{"execute", "stream", "count"} {
+					body := tc.body
+					if path == "count" {
+						body, _ = sjson.DeleteBytes(body, "max_tokens")
+					}
+					up := &midSystemUpstream{}
+					err := runFinalThinkingExecutor(path, ex, authorize(up.context(t, nil)), auth, cliproxyexecutor.Request{Model: model, Payload: body})
+					if err != nil || !up.called {
+						t.Fatalf("%s: dispatch=%t err=%v", path, up.called, err)
+					}
+					// Compare every model-visible block, including signed history.
+					prompt := util.StripClaudeCodeAttributionSystem(up.body)
+					for _, key := range []string{"messages", "system", "tools", "cache_control"} {
+						if gjson.GetBytes(prompt, key).Raw != gjson.GetBytes(body, key).Raw {
+							t.Errorf("%s changed caller %s", path, key)
 						}
 					}
 				}

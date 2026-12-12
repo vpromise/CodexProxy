@@ -62,10 +62,15 @@ enable global model discovery or change translated requests. A pool setting of
 `false` or omission leaves existing instance and API key settings in effect.
 Alternatively, `caller-managed-cache: true` limits first-party native Messages
 and token counting to caller-requested cache writes without enabling full body
-preservation. It suppresses implicit breakpoints and TTL upgrades. A removed
-or unrecognizable block cannot acquire a new breakpoint. This does not guarantee
-a cache hit when the preceding content changes. Full native preservation takes
-precedence. Include the chosen fields when replacing pools by management API.
+preservation. It suppresses implicit breakpoints and TTL upgrades. Under the
+default automatic policy, Messages and token counts keep the caller's prompt
+prefix whether caching is absent, automatic, or set on individual blocks.
+Explicit credential policies still apply. A removed or unrecognizable block
+cannot acquire a new breakpoint. Changes before the breakpoint can cause a
+cache miss. Compare the estimate with the sum of ordinary input, cache reads
+and cache writes. Use the response usage for settlement. Full native
+preservation takes precedence. Include the chosen fields when replacing pools
+by management API.
 
 Obtain account identities from authenticated `GET
 /v0/management/access-isolation`. The response contains `revision`, `settings`,

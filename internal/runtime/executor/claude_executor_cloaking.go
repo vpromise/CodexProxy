@@ -1377,16 +1377,18 @@ func resolveClaudeWirePolicy(cfg *config.Config, auth *cliproxyauth.Auth, apiKey
 }
 
 func preserveClaudeCallerCache(body []byte, policy claudeWirePolicy, settings claudeCloakSettings, nativePrefix, callerManaged bool) bool {
-	if (!nativePrefix && !callerManaged) || !policy.AutoCloak || settings.strictMode || len(settings.sensitiveWords) != 0 || settings.cacheUserID {
+	if !policy.AutoCloak || settings.strictMode || len(settings.sensitiveWords) != 0 || settings.cacheUserID {
 		return false
 	}
-	// Keep automatic caching on the existing breakpoint materialization path.
-	if isValidTopClaudeCacheControl(gjson.GetBytes(body, "cache_control")) {
+	// Changing a cache preference must not change the prompt that Messages
+	// consumes or count_tokens measures. This includes no caching at all.
+	if callerManaged {
+		return true
+	}
+	if !nativePrefix || isValidTopClaudeCacheControl(gjson.GetBytes(body, "cache_control")) {
 		return false
 	}
-	// A caller-selected block with no TTL remains the same breakpoint
-	// when a tool result extends the conversation.
-	if callerManaged || callerClaudeSingleUserTurn(body) {
+	if callerClaudeSingleUserTurn(body) {
 		return countCacheControls(body) > 0
 	}
 	callerCache := false
