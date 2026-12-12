@@ -1,6 +1,10 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestPreservePoolAccountIDsRequiresUniqueRecord(t *testing.T) {
 	for _, provider := range []string{"codex", "claude"} {
@@ -49,5 +53,41 @@ func TestPreservePoolAccountIDsRequiresUniqueRecord(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestClaudePoolNativeBodyConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(`access-isolation:
+  enabled: true
+  pools:
+    - id: one
+      name: One
+      provider: claude
+      preserve-native-body: true
+    - id: two
+      name: Two
+      provider: claude
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveConfigPreserveComments(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools := cfg.AccessIsolation.Pools
+	if len(pools) != 2 || !pools[0].PreserveNativeBody || pools[1].PreserveNativeBody || cfg.ClaudeCode.NativeAPICompatibility {
+		t.Fatal("pool option was lost or broadened")
+	}
+	pools[0].Provider = "codex"
+	if cfg.ValidateAccessIsolation() == nil {
+		t.Fatal("accepted a Claude-only option on a Codex pool")
 	}
 }

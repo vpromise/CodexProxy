@@ -61,8 +61,8 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, false, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
-	customNative := e.customNativeMessages(auth, req, from, baseURL)
-	nativeWire := customNative || e.useNativeMessages(strictMessages, auth)
+	customNative := e.customNativeMessages(ctx, auth, req, from, baseURL)
+	nativeWire := customNative || e.useNativeMessages(ctx, strictMessages, auth)
 	controls := callerClaudeMessageControls(originalPayload, strictMessages, nativeWire)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	callerSkippedCache := strictMessages && countCacheControls(originalPayload) == 0

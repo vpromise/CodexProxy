@@ -219,7 +219,8 @@ streaming:
 # Account isolation management page before enabling. Account identities come
 # from GET /v0/management/access-isolation, not filenames or runtime auth IDs.
 # Shared accounts share upstream quota. Unassigned keys and empty pools fail
-# closed when enabled. See docs/access-isolation.md for the complete workflow.
+# closed when enabled. Claude pools can set preserve-native-body: true for
+# native Messages and token counts, including OAuth. See docs/access-isolation.md.
 access-isolation:
   enabled: false
   pools: []

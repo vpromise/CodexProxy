@@ -42,6 +42,7 @@ access-isolation:
     - id: team-claude
       name: Team Claude
       provider: claude
+      preserve-native-body: true
       accounts: []
   keys:
     - key: synthetic-client-one
@@ -52,6 +53,14 @@ access-isolation:
       name: Claude user
       pool: team-claude
 ```
+
+For Claude pools, optional `preserve-native-body: true` preserves caller prompts,
+tools, thinking blocks and cache settings on native Messages (including SSE)
+and token counts. This applies to eligible OAuth and API key accounts in that
+pool, even with `claude-code.native-api-compatibility` disabled. It does not
+enable global model discovery or change translated requests. A pool setting of
+`false` or omission leaves existing instance and API key settings in effect.
+Include this field when replacing a pool through the management API.
 
 Obtain account identities from authenticated `GET
 /v0/management/access-isolation`. The response contains `revision`, `settings`,

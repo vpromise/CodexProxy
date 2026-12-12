@@ -113,3 +113,34 @@ func TestOverlappingPoolsDoNotShareCallerSuppliedSessionBindings(t *testing.T) {
 		t.Fatal("caller-local affinity was not preserved")
 	}
 }
+
+func TestClaudeNativeBodyFollowsRequestGrant(t *testing.T) {
+	account := &Auth{Provider: "claude", Metadata: map[string]any{"account_uuid": "test", "organization_uuid": "org"}}
+	other := &Auth{Provider: "claude", Metadata: map[string]any{"account_uuid": "other", "organization_uuid": "org"}}
+	members := []string{AccountIdentity(account)}
+	cfg := &config.Config{}
+	cfg.APIKeys = []string{"a", "b"}
+	cfg.AccessIsolation = config.AccessIsolation{Enabled: true,
+		Pools: []config.AccountPool{
+			{ID: "one", Name: "One", Provider: "claude", Accounts: members, PreserveNativeBody: true},
+			{ID: "two", Name: "Two", Provider: "claude", Accounts: members},
+		},
+		Keys: []config.ClientKeyBinding{{Key: "a", Pool: "one"}, {Key: "b", Pool: "two"}},
+	}
+	m := NewManager(nil, nil, nil)
+	m.PublishAccessPolicy(cfg)
+	scope := func(key string) *AccessScope {
+		return AccessScopeFromContext(m.NewAccessRequest(WithClientIdentity(t.Context(), key, "config-inline")))
+	}
+	first := scope("a")
+	if !first.PreservesClaudeBody(account) || first.PreservesClaudeBody(other) ||
+		scope("b").PreservesClaudeBody(account) || scope("unknown").PreservesClaudeBody(account) ||
+		AccessScopeFromContext(t.Context()).PreservesClaudeBody(account) {
+		t.Fatal("body preservation must follow the authorized pool and account")
+	}
+	cfg.AccessIsolation.Pools[0].PreserveNativeBody = false
+	m.PublishAccessPolicy(cfg)
+	if !first.PreservesClaudeBody(account) || scope("a").PreservesClaudeBody(account) {
+		t.Fatal("a policy update must apply only to subsequent requests")
+	}
+}

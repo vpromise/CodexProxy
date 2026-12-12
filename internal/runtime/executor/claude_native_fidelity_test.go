@@ -18,16 +18,45 @@ import (
 )
 
 func TestClaudeNativeBodyForOneKey(t *testing.T) {
-	const model = "claude-fable-5-2"
-	cfg := &config.Config{}
-	ex := NewClaudeExecutor(cfg)
+	ex := NewClaudeExecutor(&config.Config{})
 	auth := &cliproxyauth.Auth{Provider: "claude", Attributes: map[string]string{"api_key": "fixture-key", "preserve_native_body": "true"}}
+	checkClaudeNativeBody(t, ex, auth, func(ctx context.Context) context.Context { return ctx })
+}
+
+func TestClaudeNativeBodyForOAuthPool(t *testing.T) {
+	meta := claudeOAuthTestMetadata()
+	meta["organization_uuid"] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	meta["access_token"] = "sk-ant-oat01-fixture"
+	auth := &cliproxyauth.Auth{ID: "fixture", Provider: "claude", Metadata: meta}
+	cfg := &config.Config{}
+	cfg.APIKeys = []string{"fixture-client"}
+	cfg.AccessIsolation = config.AccessIsolation{
+		Enabled: true,
+		Pools: []config.AccountPool{{ID: "native", Name: "Native", Provider: "claude",
+			Accounts: []string{cliproxyauth.AccountIdentity(auth)}, PreserveNativeBody: true}},
+		Keys: []config.ClientKeyBinding{{Key: "fixture-client", Pool: "native"}},
+	}
+	manager := cliproxyauth.NewManager(nil, nil, nil)
+	manager.SetConfig(cfg)
+	checkClaudeNativeBody(t, NewClaudeExecutor(cfg), auth, func(ctx context.Context) context.Context {
+		ctx = manager.NewAccessRequest(cliproxyauth.WithClientIdentity(ctx, "fixture-client", "config-inline"))
+		if !cliproxyauth.AccessScopeFromContext(ctx).Allows(auth) {
+			t.Fatal("test account is not authorized")
+		}
+		return ctx
+	})
+}
+
+func checkClaudeNativeBody(t *testing.T, ex *ClaudeExecutor, auth *cliproxyauth.Auth, authorize func(context.Context) context.Context) {
+	t.Helper()
+	const model = "claude-fable-5-2"
 	second, _ := sjson.SetBytes(buildThinkingHistoryPayload(t, []string{"signed-history"}, "question"), "model", model)
 	first, _ := sjson.DeleteBytes(second, "messages.2")
 	first, _ = sjson.DeleteBytes(first, "messages.1")
 	for _, path := range []string{"execute", "stream", "count"} {
 		for _, tc := range []struct{ name, field, control string }{
 			{"absent", "", ""},
+			{"caller system", "system", `[{"type":"text","text":"Provided by caller."}]`},
 			{"default block", "messages.0.content.0.cache_control", `{"type":"ephemeral"}`},
 			{"5m", "messages.0.content.0.cache_control", `{"type":"ephemeral","ttl":"5m"}`},
 			{"1h", "tools.0.cache_control", `{"type":"ephemeral","ttl":"1h"}`},
@@ -45,7 +74,7 @@ func TestClaudeNativeBodyForOneKey(t *testing.T) {
 						body, _ = sjson.SetBytes(body, "stream", true)
 					}
 					up := &midSystemUpstream{}
-					err := runFinalThinkingExecutor(path, ex, up.context(t, nil), auth, cliproxyexecutor.Request{Model: model, Payload: body})
+					err := runFinalThinkingExecutor(path, ex, authorize(up.context(t, nil)), auth, cliproxyexecutor.Request{Model: model, Payload: body})
 					if err != nil || !up.called {
 						t.Fatalf("turn %d: dispatch=%t err=%v", i, up.called, err)
 					}
@@ -135,17 +164,17 @@ func TestClaudeNativeOptInOnlyAppliesToEligibleAPIKeys(t *testing.T) {
 			auth := &cliproxyauth.Auth{Attributes: map[string]string{
 				"api_key": tc.key, "auth_kind": tc.kind, "preserve_native_body": "true",
 			}}
-			if ex.useNativeMessages(true, auth) != tc.want || ex.useNativeMessages(false, auth) {
+			if ex.useNativeMessages(t.Context(), true, auth) != tc.want || ex.useNativeMessages(t.Context(), false, auth) {
 				t.Fatal("incorrect opt-in scope on first-party request")
 			}
 			const origin = "https://gateway.example"
 			req := cliproxyexecutor.Request{}
-			if ex.customNativeMessages(auth, req, sdktranslator.FormatClaude, origin) != tc.want ||
-				ex.customNativeMessages(auth, req, sdktranslator.FormatOpenAI, origin) {
+			if ex.customNativeMessages(t.Context(), auth, req, sdktranslator.FormatClaude, origin) != tc.want ||
+				ex.customNativeMessages(t.Context(), auth, req, sdktranslator.FormatOpenAI, origin) {
 				t.Fatal("incorrect opt-in scope on custom request")
 			}
 			delete(auth.Attributes, "preserve_native_body")
-			if ex.useNativeMessages(true, auth) {
+			if ex.useNativeMessages(t.Context(), true, auth) {
 				t.Fatal("per-key opt-in survived removal")
 			}
 		})

@@ -858,16 +858,16 @@ func TestCustomNativeClaudeMessagesScope(t *testing.T) {
 	e := NewClaudeExecutor(cfg)
 	req := cliproxyexecutor.Request{}
 	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "fixture-native"}}
-	if !e.customNativeMessages(auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
+	if !e.customNativeMessages(t.Context(), auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
 		t.Fatal("custom Claude API key did not select the native body contract")
 	}
-	if e.customNativeMessages(auth, req, sdktranslator.FormatOpenAI, "https://gateway.example") ||
-		e.customNativeMessages(auth, req, sdktranslator.FormatClaude, "https://api.anthropic.com") ||
-		NewClaudeExecutor(&config.Config{}).customNativeMessages(auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
+	if e.customNativeMessages(t.Context(), auth, req, sdktranslator.FormatOpenAI, "https://gateway.example") ||
+		e.customNativeMessages(t.Context(), auth, req, sdktranslator.FormatClaude, "https://api.anthropic.com") ||
+		NewClaudeExecutor(&config.Config{}).customNativeMessages(t.Context(), auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
 		t.Fatal("custom body contract selected for an ineligible route")
 	}
 	auth.Attributes["api_key"] = "sk-ant-oat-fixture"
-	if e.customNativeMessages(auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
+	if e.customNativeMessages(t.Context(), auth, req, sdktranslator.FormatClaude, "https://gateway.example") {
 		t.Fatal("custom API-key policy applied to an OAuth token")
 	}
 }

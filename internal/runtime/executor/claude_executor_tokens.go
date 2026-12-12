@@ -38,7 +38,7 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 
 	// Use streaming translation to preserve function calling, except for claude.
 	stream := from != to
-	customNative := e.customNativeMessages(auth, req, from, baseURL)
+	customNative := e.customNativeMessages(ctx, auth, req, from, baseURL)
 	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.toolSchemaNormalizationTarget(customNative))
 	if errTranslate != nil {
 		return cliproxyexecutor.Response{}, errTranslate
@@ -159,7 +159,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, true, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
-	nativeWire := e.useNativeMessages(strictMessages, auth)
+	nativeWire := e.useNativeMessages(ctx, strictMessages, auth)
 	controls := callerClaudeMessageControls(originalPayload, nativeWire, nativeWire)
 	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, upstreamModel)
 	if usesNativeContract {

@@ -26,15 +26,16 @@ type AccessScope struct {
 	consoleConfig *config.Config
 	consoleRoute  proxyutil.Egress
 
-	enabled   bool
-	denied    bool
-	provider  string
-	pool      string
-	members   map[string]bool
-	caller    string
-	revision  string
-	operation uint64
-	egress    config.PoolEgress
+	enabled            bool
+	denied             bool
+	provider           string
+	pool               string
+	members            map[string]bool
+	caller             string
+	revision           string
+	operation          uint64
+	egress             config.PoolEgress
+	preserveNativeBody bool
 }
 
 // WithClientIdentity must only be called after successful client authentication.
@@ -79,6 +80,12 @@ func (s *AccessScope) Allows(a *Auth) bool {
 		return false
 	}
 	return !s.Enabled() || (!s.denied && a != nil && a.Provider == s.provider && s.members[AccountIdentity(a)])
+}
+
+// PreservesClaudeBody reads the policy captured with this request's grant.
+// A shared account can serve multiple pools with different policies.
+func (s *AccessScope) PreservesClaudeBody(a *Auth) bool {
+	return s.Enabled() && s.preserveNativeBody && s.provider == "claude" && s.Allows(a)
 }
 
 // ClaudeReplayOwner returns the authenticated, currently authorized replay scope.
@@ -129,6 +136,7 @@ func (m *Manager) NewAccessRequest(ctx context.Context) context.Context {
 							continue
 						}
 						scope.provider, scope.pool, scope.denied = pool.Provider, pool.ID, false
+						scope.preserveNativeBody = pool.PreserveNativeBody
 						if pool.Egress != nil {
 							scope.egress = *pool.Egress
 						}
