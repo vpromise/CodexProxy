@@ -65,6 +65,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
 	customNative := e.customNativeMessages(ctx, auth, req, from, baseURL)
 	nativeWire := customNative || e.useNativeMessages(ctx, strictMessages, auth)
+	callerCache := strictMessages && !nativeWire && cliproxyauth.AccessScopeFromContext(ctx).CallerManagesClaudeCache(auth)
 	controls := callerClaudeMessageControls(originalPayload, strictMessages, nativeWire)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	callerSkippedCache := strictMessages && countCacheControls(originalPayload) == 0
@@ -276,7 +277,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	callerOwnedCache := blockCacheSingleTurn && !cloaked
 	// An unmarked native tool continuation has the same cache opt-in contract as its first turn.
 	preserveUncached := callerSkippedCache && (singleUserTurn || !cloaked)
-	if !nativeWire && !preserveUncached && !preserveNativePrefix && !callerOwnedCache {
+	if !callerCache && !nativeWire && !preserveUncached && !preserveNativePrefix && !callerOwnedCache {
 		ownsCacheControl := shouldEnsureCacheControl(body, cloaked, nativePassthrough)
 		body = prepareClaudeCacheControlForUpstream(body, nativeThinkingWire, incomingHeaders, ownsCacheControl, fp.ProfileClaudeCodeCLI, isProbeOrHelper)
 	}
@@ -328,7 +329,12 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 		return nil, errReplay
 	}
 	bodyForUpstream = controls.restoreForUpstream(bodyForUpstream)
-	if preserveUncached && !nativeWire {
+	if callerCache {
+		bodyForUpstream, err = helps.LimitClaudeCacheControls(originalPayload, bodyForUpstream)
+		if err != nil {
+			return nil, err
+		}
+	} else if preserveUncached && !nativeWire {
 		bodyForUpstream = stripClaudeCacheControls(bodyForUpstream)
 	}
 	cchBilling := ""

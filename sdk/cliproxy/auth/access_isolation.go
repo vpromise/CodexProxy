@@ -36,6 +36,7 @@ type AccessScope struct {
 	operation          uint64
 	egress             config.PoolEgress
 	preserveNativeBody bool
+	callerManagedCache bool
 }
 
 // WithClientIdentity must only be called after successful client authentication.
@@ -88,6 +89,11 @@ func (s *AccessScope) PreservesClaudeBody(a *Auth) bool {
 	return s.Enabled() && s.preserveNativeBody && s.provider == "claude" && s.Allows(a)
 }
 
+// CallerManagesClaudeCache limits the cache policy independently of body conversion.
+func (s *AccessScope) CallerManagesClaudeCache(a *Auth) bool {
+	return s.Enabled() && s.callerManagedCache && s.provider == "claude" && s.Allows(a)
+}
+
 // ClaudeReplayOwner returns the authenticated, currently authorized replay scope.
 func (s *AccessScope) ClaudeReplayOwner(a *Auth) (caller, pool, account string) {
 	if !s.Enabled() || s.caller == "" || s.provider != "claude" || !s.Allows(a) {
@@ -137,6 +143,7 @@ func (m *Manager) NewAccessRequest(ctx context.Context) context.Context {
 						}
 						scope.provider, scope.pool, scope.denied = pool.Provider, pool.ID, false
 						scope.preserveNativeBody = pool.PreserveNativeBody
+						scope.callerManagedCache = pool.CallerManagedCache
 						if pool.Egress != nil {
 							scope.egress = *pool.Egress
 						}

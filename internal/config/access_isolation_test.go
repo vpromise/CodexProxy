@@ -68,6 +68,7 @@ func TestClaudePoolNativeBodyConfig(t *testing.T) {
     - id: two
       name: Two
       provider: claude
+      caller-managed-cache: true
 `), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +84,8 @@ func TestClaudePoolNativeBodyConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	pools := cfg.AccessIsolation.Pools
-	if len(pools) != 2 || !pools[0].PreserveNativeBody || pools[1].PreserveNativeBody || cfg.ClaudeCode.NativeAPICompatibility {
+	if len(pools) != 2 || !pools[0].PreserveNativeBody || pools[1].PreserveNativeBody ||
+		pools[0].CallerManagedCache || !pools[1].CallerManagedCache || cfg.ClaudeCode.NativeAPICompatibility {
 		t.Fatal("pool option was lost or broadened")
 	}
 	pools[0].Provider = "codex"

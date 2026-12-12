@@ -1789,34 +1789,7 @@ func stripClaudeCacheControlTTL(payload []byte) []byte {
 // forEachClaudeCacheControlBlock walks every block that can carry cache_control
 // in Anthropic's evaluation order: tools, then system, then messages.
 func forEachClaudeCacheControlBlock(payload []byte, visit func(path string, block gjson.Result)) {
-	if tools := gjson.GetBytes(payload, "tools"); tools.IsArray() {
-		tools.ForEach(func(idx, item gjson.Result) bool {
-			visit(fmt.Sprintf("tools.%d", int(idx.Int())), item)
-			return true
-		})
-	}
-	if system := gjson.GetBytes(payload, "system"); system.IsArray() {
-		system.ForEach(func(idx, item gjson.Result) bool {
-			visit(fmt.Sprintf("system.%d", int(idx.Int())), item)
-			return true
-		})
-	}
-	if messages := gjson.GetBytes(payload, "messages"); messages.IsArray() {
-		messages.ForEach(func(msgIdx, message gjson.Result) bool {
-			content := message.Get("content")
-			if !content.IsArray() {
-				return true
-			}
-			content.ForEach(func(itemIdx, item gjson.Result) bool {
-				visit(fmt.Sprintf("messages.%d.content.%d", int(msgIdx.Int()), int(itemIdx.Int())), item)
-				return true
-			})
-			return true
-		})
-	}
-	if top := gjson.GetBytes(payload, "cache_control"); top.IsObject() {
-		visit("", gjson.Parse(`{"cache_control":`+top.Raw+`}`))
-	}
+	helps.WalkClaudeCacheBlocks(payload, func(path, _ string, block gjson.Result) { visit(path, block) })
 }
 
 func callerClaudeSingleUserTurn(payload []byte) bool {

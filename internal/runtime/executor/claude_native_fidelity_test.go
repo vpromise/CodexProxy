@@ -24,6 +24,12 @@ func TestClaudeNativeBodyForOneKey(t *testing.T) {
 }
 
 func TestClaudeNativeBodyForOAuthPool(t *testing.T) {
+	ex, auth, authorize := claudeOAuthPoolFixture(t, true, false)
+	checkClaudeNativeBody(t, ex, auth, authorize)
+}
+
+func claudeOAuthPoolFixture(t *testing.T, native, callerCache bool) (*ClaudeExecutor, *cliproxyauth.Auth, func(context.Context) context.Context) {
+	t.Helper()
 	meta := claudeOAuthTestMetadata()
 	meta["organization_uuid"] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 	meta["access_token"] = "sk-ant-oat01-fixture"
@@ -33,18 +39,18 @@ func TestClaudeNativeBodyForOAuthPool(t *testing.T) {
 	cfg.AccessIsolation = config.AccessIsolation{
 		Enabled: true,
 		Pools: []config.AccountPool{{ID: "native", Name: "Native", Provider: "claude",
-			Accounts: []string{cliproxyauth.AccountIdentity(auth)}, PreserveNativeBody: true}},
+			Accounts: []string{cliproxyauth.AccountIdentity(auth)}, PreserveNativeBody: native, CallerManagedCache: callerCache}},
 		Keys: []config.ClientKeyBinding{{Key: "fixture-client", Pool: "native"}},
 	}
 	manager := cliproxyauth.NewManager(nil, nil, nil)
 	manager.SetConfig(cfg)
-	checkClaudeNativeBody(t, NewClaudeExecutor(cfg), auth, func(ctx context.Context) context.Context {
+	return NewClaudeExecutor(cfg), auth, func(ctx context.Context) context.Context {
 		ctx = manager.NewAccessRequest(cliproxyauth.WithClientIdentity(ctx, "fixture-client", "config-inline"))
 		if !cliproxyauth.AccessScopeFromContext(ctx).Allows(auth) {
 			t.Fatal("test account is not authorized")
 		}
 		return ctx
-	})
+	}
 }
 
 func checkClaudeNativeBody(t *testing.T, ex *ClaudeExecutor, auth *cliproxyauth.Auth, authorize func(context.Context) context.Context) {
@@ -178,5 +184,53 @@ func TestClaudeNativeOptInOnlyAppliesToEligibleAPIKeys(t *testing.T) {
 				t.Fatal("per-key opt-in survived removal")
 			}
 		})
+	}
+}
+
+func TestClaudeCallerManagedCachePool(t *testing.T) {
+	ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
+	const model = "claude-fable-5-2"
+	original, _ := sjson.SetBytes(buildThinkingHistoryPayload(t, []string{"signed-history"}, "question"), "model", model)
+	for _, tc := range []struct{ name, field, value string }{
+		{"absent", "", ""},
+		{"message default", "messages.0.content.0.cache_control", `{"type":"ephemeral"}`},
+		{"message short", "messages.0.content.0.cache_control", `{"type":"ephemeral","ttl":"5m"}`},
+		{"tool long", "tools.0.cache_control", `{"type":"ephemeral","ttl":"1h"}`},
+		{"top", "cache_control", `{"type":"ephemeral"}`},
+		{"system", "system.0.cache_control", `{"type":"ephemeral","ttl":"5m"}`},
+		{"result", "messages.2.content.0.cache_control", `{"type":"ephemeral"}`},
+	} {
+		for _, path := range []string{"execute", "stream", "count"} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				body, _ := sjson.SetRawBytes(original, "system", []byte(`[{"type":"text","text":"Client instructions."}]`))
+				if tc.field != "" {
+					body, _ = sjson.SetRawBytes(body, tc.field, []byte(tc.value))
+				}
+				if path == "count" {
+					body, _ = sjson.DeleteBytes(body, "max_tokens")
+				}
+				up := &midSystemUpstream{}
+				ctx := authorize(up.context(t, nil))
+				if ex.useNativeMessages(ctx, true, auth) {
+					t.Fatal("cache policy unexpectedly enabled native body")
+				}
+				err := runFinalThinkingExecutor(path, ex, ctx, auth, cliproxyexecutor.Request{Model: model, Payload: body})
+				if err != nil || !up.called {
+					t.Fatalf("dispatch=%t err=%v", up.called, err)
+				}
+				var got []string
+				forEachClaudeCacheControlBlock(up.body, func(_ string, block gjson.Result) {
+					if cc := block.Get("cache_control"); cc.Exists() {
+						got = append(got, cc.Raw)
+					}
+				})
+				if (tc.value == "" && len(got) != 0) || (tc.value != "" && (len(got) != 1 || got[0] != tc.value)) {
+					t.Fatalf("cache marks: got %v, want %s", got, tc.value)
+				}
+				if tc.name == "top" && !gjson.GetBytes(up.body, "cache_control").Exists() {
+					t.Fatal("automatic caching moved to a block")
+				}
+			})
+		}
 	}
 }

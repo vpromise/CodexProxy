@@ -160,6 +160,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
 	nativeWire := e.useNativeMessages(ctx, strictMessages, auth)
+	callerCache := strictMessages && !nativeWire && cliproxyauth.AccessScopeFromContext(ctx).CallerManagesClaudeCache(auth)
 	controls := callerClaudeMessageControls(originalPayload, nativeWire, nativeWire)
 	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, upstreamModel)
 	if usesNativeContract {
@@ -226,7 +227,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 
 	preserveNativePrefix := nativeAnthropic && !cloaked && helps.ClaudeModelChecksThinkingPrefix(req, gjson.GetBytes(body, "model").String())
-	if !nativeWire && !preserveNativePrefix {
+	if !callerCache && !nativeWire && !preserveNativePrefix {
 		body = enforceCacheControlLimit(body, 4)
 		body = normalizeCacheControlTTL(body)
 	}
@@ -279,6 +280,13 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		}
 	}
 	body = controls.restoreForUpstream(body)
+	if callerCache {
+		var errCache error
+		body, errCache = helps.LimitClaudeCacheControls(originalPayload, body)
+		if errCache != nil {
+			return cliproxyexecutor.Response{}, errCache
+		}
+	}
 	if errPrompt := helps.ValidateNativeClaudePrompt(nativeWire, nativePrompt, body); errPrompt != nil {
 		return cliproxyexecutor.Response{}, errPrompt
 	}

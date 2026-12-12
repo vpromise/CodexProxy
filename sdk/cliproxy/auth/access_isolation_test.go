@@ -123,7 +123,7 @@ func TestClaudeNativeBodyFollowsRequestGrant(t *testing.T) {
 	cfg.AccessIsolation = config.AccessIsolation{Enabled: true,
 		Pools: []config.AccountPool{
 			{ID: "one", Name: "One", Provider: "claude", Accounts: members, PreserveNativeBody: true},
-			{ID: "two", Name: "Two", Provider: "claude", Accounts: members},
+			{ID: "two", Name: "Two", Provider: "claude", Accounts: members, CallerManagedCache: true},
 		},
 		Keys: []config.ClientKeyBinding{{Key: "a", Pool: "one"}, {Key: "b", Pool: "two"}},
 	}
@@ -133,6 +133,10 @@ func TestClaudeNativeBodyFollowsRequestGrant(t *testing.T) {
 		return AccessScopeFromContext(m.NewAccessRequest(WithClientIdentity(t.Context(), key, "config-inline")))
 	}
 	first := scope("a")
+	if first.CallerManagesClaudeCache(account) || !scope("b").CallerManagesClaudeCache(account) ||
+		scope("b").CallerManagesClaudeCache(other) || scope("unknown").CallerManagesClaudeCache(account) {
+		t.Fatal("cache policy leaked outside its grant")
+	}
 	if !first.PreservesClaudeBody(account) || first.PreservesClaudeBody(other) ||
 		scope("b").PreservesClaudeBody(account) || scope("unknown").PreservesClaudeBody(account) ||
 		AccessScopeFromContext(t.Context()).PreservesClaudeBody(account) {

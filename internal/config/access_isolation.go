@@ -22,6 +22,9 @@ type AccountPool struct {
 
 	// PreserveNativeBody keeps native Claude Messages and token counts caller-owned.
 	PreserveNativeBody bool `yaml:"preserve-native-body,omitempty" json:"preserve-native-body,omitempty"`
+
+	// CallerManagedCache limits prompt cache writes to caller-selected breakpoints and lifetimes.
+	CallerManagedCache bool `yaml:"caller-managed-cache,omitempty" json:"caller-managed-cache,omitempty"`
 }
 
 // PoolEgress selects a local IPv4 for direct upstream connections.
@@ -72,8 +75,8 @@ func (c *Config) ValidateAccessIsolation() error {
 		if pool.Provider != "codex" && pool.Provider != "claude" {
 			return fmt.Errorf("account pool provider must be codex or claude")
 		}
-		if pool.PreserveNativeBody && pool.Provider != "claude" {
-			return fmt.Errorf("account pool %q: preserve-native-body requires the claude provider", pool.ID)
+		if (pool.PreserveNativeBody || pool.CallerManagedCache) && pool.Provider != "claude" {
+			return fmt.Errorf("account pool %q: native body and cache options require the claude provider", pool.ID)
 		}
 		pools[pool.ID] = true
 		members := make(map[string]bool)
