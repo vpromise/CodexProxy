@@ -161,7 +161,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
 	nativeWire := e.useNativeMessages(ctx, strictMessages, auth)
 	callerCache := strictMessages && !nativeWire && cliproxyauth.AccessScopeFromContext(ctx).CallerManagesClaudeCache(auth)
-	controls := callerClaudeMessageControls(originalPayload, nativeWire, nativeWire)
+	// Budget normalization can synthesize a generation limit. Keep it out of
+	// count_tokens even when full request body preservation is disabled.
+	controls := callerClaudeMessageControls(originalPayload, strictMessages, nativeWire)
 	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, upstreamModel)
 	if usesNativeContract {
 		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)

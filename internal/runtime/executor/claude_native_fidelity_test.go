@@ -274,6 +274,35 @@ func TestClaudeCallerCachePrefixStableOnToolContinuation(t *testing.T) {
 	}
 }
 
+func TestClaudeCountTokensPreservesCallerControls(t *testing.T) {
+	// Exercise the normal thinking conversion path with full body passthrough off.
+	ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
+	for _, model := range []string{"claude-haiku-4-5-20251001", "claude-opus-4-6", "claude-sonnet-4-6"} {
+		for _, tc := range []struct{ name, fields string }{
+			{"manual", `,"thinking":{"type":"enabled","budget_tokens":1024}`},
+			{"zero", `,"thinking":{"type":"enabled","budget_tokens":0}`},
+			{"explicit limit", `,"thinking":{"type":"enabled","budget_tokens":1024},"max_tokens":2048`},
+			{"plain", ""},
+		} {
+			t.Run(model+"/"+tc.name, func(t *testing.T) {
+				body := []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"hello"}]` + tc.fields + `}`)
+				up := &midSystemUpstream{}
+				req := cliproxyexecutor.Request{Model: model, Payload: body}
+				err := runFinalThinkingExecutor("count", ex, authorize(up.context(t, nil)), auth, req)
+				if err != nil || !up.called {
+					t.Fatalf("dispatch=%t err=%v", up.called, err)
+				}
+				for _, field := range []string{"max_tokens", "thinking.type", "thinking.budget_tokens"} {
+					got, want := gjson.GetBytes(up.body, field).Raw, gjson.GetBytes(body, field).Raw
+					if got != want {
+						t.Errorf("upstream %s = %q, want %q", field, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestClaudeCallerCacheMeteredPrompt(t *testing.T) {
 	ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
 	for _, model := range []string{"claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-4-6"} {
