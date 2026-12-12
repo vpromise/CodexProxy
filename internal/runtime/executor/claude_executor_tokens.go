@@ -44,6 +44,13 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 		return cliproxyexecutor.Response{}, errTranslate
 	}
 	if customNative {
+		original := opts.OriginalRequest
+		if len(original) == 0 {
+			original = req.Payload
+		}
+		if err := helps.ValidateNativeClaudePrompt(true, original, body); err != nil {
+			return cliproxyexecutor.Response{}, err
+		}
 		if err := helps.ValidateCustomClaudeTokenCount(e.upstreamModel(baseModel), body, resolveIncomingClaudeHeaders(ctx, opts.Headers), auth.Attributes); err != nil {
 			return cliproxyexecutor.Response{}, err
 		}
@@ -152,7 +159,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, true, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
-	nativeWire := e.useNativeMessages(strictMessages)
+	nativeWire := e.useNativeMessages(strictMessages, auth)
 	controls := callerClaudeMessageControls(originalPayload, nativeWire, nativeWire)
 	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, upstreamModel)
 	if usesNativeContract {
@@ -177,6 +184,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	if errThread := helps.ValidateClaudeThreadRequest(body, true); errThread != nil {
 		return cliproxyexecutor.Response{}, errThread
 	}
+	if errPrompt := helps.ValidateNativeClaudePrompt(nativeWire, originalPayload, body); errPrompt != nil {
+		return cliproxyexecutor.Response{}, errPrompt
+	}
 	nativeThinkingWire := bytes.Clone(body)
 	if !nativeWire || claudeModelHasThinkingSuffix(req, opts) {
 		var errThinking error
@@ -185,10 +195,13 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 			return cliproxyexecutor.Response{}, errThinking
 		}
 	}
-	if !nativeWire && rebuildMidSystemMessageEnabled(e.cfg, auth) {
+	if nativeWire {
+		body = helps.NormalizeClaudeAdvisorToolModels(body)
+	} else if rebuildMidSystemMessageEnabled(e.cfg, auth) {
 		body = rebuildMidSystemMessagesToTopLevel(body)
 	}
-
+	// Only caller-requested model suffixes may change the native prompt.
+	nativePrompt := body
 	directAnthropic := isAnthropicUpstreamBase(baseURL)
 	// Claude Code's count_tokens carries only model, messages and tools, so the
 	// full Messages cloaking must not run here for any origin. Apply the parts
@@ -227,8 +240,8 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		mcpAliases := resolveClaudeMCPAliasOptions(ctx)
 		body, _ = prepareClaudeOAuthToolNamesForUpstream(body, mcpAliases)
 	}
-	body = helps.NormalizeClaudeAdvisorToolModels(body)
 	if !nativeWire {
+		body = helps.NormalizeClaudeAdvisorToolModels(body)
 		body = sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx, body, baseModel, preserveNativePrefix || helps.APIKeyModelIsCompat(req))
 	}
 	// Two different reasons converge on the same deletions, and they must stay
@@ -266,6 +279,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		}
 	}
 	body = controls.restoreForUpstream(body)
+	if errPrompt := helps.ValidateNativeClaudePrompt(nativeWire, nativePrompt, body); errPrompt != nil {
+		return cliproxyexecutor.Response{}, errPrompt
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return cliproxyexecutor.Response{}, err

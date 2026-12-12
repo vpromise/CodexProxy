@@ -205,6 +205,7 @@ func (h *Handler) PatchClaudeKey(c *gin.Context) {
 		Models                  *[]config.ClaudeModel                       `json:"models"`
 		Headers                 providerPatchField[map[string]string]       `json:"headers"`
 		ExcludedModels          *[]string                                   `json:"excluded-models"`
+		PreserveNativeBody      *bool                                       `json:"preserve-native-body"`
 		RebuildMidSystemMessage *bool                                       `json:"rebuild-mid-system-message"`
 		DisableCooling          json.RawMessage                             `json:"disable-cooling"`
 		RequestRetry            providerPatchField[*int]                    `json:"request-retry"`
@@ -279,6 +280,9 @@ func (h *Handler) PatchClaudeKey(c *gin.Context) {
 	}
 	if body.Value.ExcludedModels != nil {
 		entry.ExcludedModels = config.NormalizeExcludedModels(*body.Value.ExcludedModels)
+	}
+	if body.Value.PreserveNativeBody != nil {
+		entry.PreserveNativeBody = *body.Value.PreserveNativeBody
 	}
 	if body.Value.RebuildMidSystemMessage != nil {
 		entry.RebuildMidSystemMessage = *body.Value.RebuildMidSystemMessage

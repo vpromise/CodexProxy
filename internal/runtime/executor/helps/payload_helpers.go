@@ -17,7 +17,7 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// ValidateNativeClaudePrompt checks the result of local payload rules, including
+// ValidateNativeClaudePrompt compares caller-owned fields at each dispatch boundary, including
 // escaped paths and duplicate members. Rejecting a conflict also preserves any
 // redaction policy that would otherwise be bypassed by restoring the input.
 func ValidateNativeClaudePrompt(native bool, before, after []byte) error {
@@ -27,15 +27,22 @@ func ValidateNativeClaudePrompt(native bool, before, after []byte) error {
 	type member struct{ name, raw string }
 	members := func(body []byte) (fields []member) {
 		gjson.ParseBytes(body).ForEach(func(key, value gjson.Result) bool {
-			if strings.EqualFold(key.Str, "system") || strings.EqualFold(key.Str, "messages") {
-				fields = append(fields, member{key.Str, value.Raw})
+			for _, name := range []string{
+				"system", "messages", "tools", "tool_choice", "thinking", "output_config",
+				"cache_control", "metadata", "context_management", "diagnostics",
+				"mcp_servers", "container", "output_format",
+			} {
+				if strings.EqualFold(key.Str, name) {
+					fields = append(fields, member{key.Str, value.Raw})
+					break
+				}
 			}
 			return true
 		})
 		return fields
 	}
 	if !slices.Equal(members(before), members(after)) {
-		return cliproxyauth.NewRequestScopedError("proxy payload rule conflicts with native Claude prompt preservation", http.StatusInternalServerError)
+		return cliproxyauth.NewRequestScopedError("proxy changes conflict with native Claude request preservation", http.StatusInternalServerError)
 	}
 	return nil
 }

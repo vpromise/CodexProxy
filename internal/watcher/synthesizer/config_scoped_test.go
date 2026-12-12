@@ -50,3 +50,19 @@ func TestConfigSynthesizerRejectsInvalidScopedWeight(t *testing.T) {
 		t.Fatal("Synthesize() accepted invalid weight")
 	}
 }
+
+func TestClaudePreserveNativeBodyIsScopedToConfiguredKey(t *testing.T) {
+	cfg := &config.Config{ClaudeKey: []config.ClaudeKey{
+		{APIKey: "first", PreserveNativeBody: true},
+		{APIKey: "second"},
+	}}
+	entries, err := NewConfigSynthesizer().Synthesize(&SynthesisContext{
+		Config: cfg, Now: time.Unix(1, 0), IDGenerator: NewStableIDGenerator(),
+	})
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("synthesis: %d entries, error %v", len(entries), err)
+	}
+	if entries[0].Attributes["preserve_native_body"] != "true" || entries[1].Attributes["preserve_native_body"] != "" {
+		t.Fatal("native body opt-in was lost or applied to the other key")
+	}
+}

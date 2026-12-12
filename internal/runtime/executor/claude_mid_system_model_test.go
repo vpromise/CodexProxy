@@ -537,7 +537,12 @@ func TestNativeClaudePayloadRulesRespectCallerPrompt(t *testing.T) {
 	const model = "claude-sonnet-4-6"
 	const payload = `{"model":"claude-sonnet-4-6","max_tokens":32,"messages":[{"role":"user","content":"original"}]}`
 	for _, path := range []string{"execute", "stream"} {
-		for _, field := range []string{"system", "messages.0.content", `\system`, "max_tokens"} {
+		for _, field := range []string{
+			"system", "messages.0.content", `\system`, "tools.0.description", "tool_choice.type",
+			"thinking.type", "output_config.effort", "cache_control.ttl", "metadata.user_id",
+			"context_management.edits.0.type", "diagnostics", "mcp_servers.0.name",
+			"container.id", "output_format.type", "max_tokens",
+		} {
 			t.Run(path+"/"+field, func(t *testing.T) {
 				value := any("changed")
 				if field == "max_tokens" {

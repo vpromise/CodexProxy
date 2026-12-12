@@ -349,6 +349,9 @@ type ClaudeKey struct {
 	// ExcludedModels lists model IDs that should be excluded for this provider.
 	ExcludedModels []string `yaml:"excluded-models,omitempty" json:"excluded-models,omitempty"`
 
+	// PreserveNativeBody opts this API key into caller-owned native Messages and token counting.
+	PreserveNativeBody bool `yaml:"preserve-native-body,omitempty" json:"preserve-native-body,omitempty"`
+
 	// RebuildMidSystemMessage moves Claude messages with role "system" into the top-level system field.
 	RebuildMidSystemMessage bool `yaml:"rebuild-mid-system-message,omitempty" json:"rebuild-mid-system-message,omitempty"`
 

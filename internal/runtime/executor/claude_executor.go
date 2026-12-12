@@ -40,11 +40,22 @@ type ClaudeExecutor struct {
 	nativeCompatibilityNotice sync.Once
 }
 
-// useNativeMessages reports the active protocol policy once per executor configuration.
-// Credential files can also supply cloaking options outside the YAML configuration.
-func (e *ClaudeExecutor) useNativeMessages(eligible bool) bool {
-	if !eligible || e.cfg == nil || !e.cfg.ClaudeCode.NativeAPICompatibility {
+func isClaudeMessagesAPIKey(auth *cliproxyauth.Auth) bool {
+	if auth == nil || auth.AuthKind() != cliproxyauth.AuthKindAPIKey {
 		return false
+	}
+	key := strings.TrimSpace(auth.Attributes[cliproxyauth.AttributeAPIKey])
+	return key != "" && !isClaudeOAuthToken(key)
+}
+
+// A key can opt into the native contract without changing any other route.
+// The instance-wide switch retains precedence when enabled.
+func (e *ClaudeExecutor) useNativeMessages(eligible bool, auth *cliproxyauth.Auth) bool {
+	if !eligible {
+		return false
+	}
+	if e.cfg == nil || !e.cfg.ClaudeCode.NativeAPICompatibility {
+		return isClaudeMessagesAPIKey(auth) && auth.Attributes["preserve_native_body"] == "true"
 	}
 	e.nativeCompatibilityNotice.Do(func() {
 		log.Info("claude-code.native-api-compatibility is active for native Messages and count_tokens. Legacy credential cloaking options, including always and strict-mode, do not apply to these requests")
@@ -56,8 +67,7 @@ func (e *ClaudeExecutor) useNativeMessages(eligible bool) bool {
 // still determines credential handling, upstream capabilities and token counting.
 func (e *ClaudeExecutor) customNativeMessages(auth *cliproxyauth.Auth, req cliproxyexecutor.Request, from sdktranslator.Format, baseURL string) bool {
 	return from == sdktranslator.FormatClaude && !isAnthropicUpstreamBase(baseURL) &&
-		auth != nil && auth.AuthKind() == cliproxyauth.AuthKindAPIKey &&
-		!isClaudeOAuthToken(auth.Attributes["api_key"]) && !helps.APIKeyModelIsCompat(req) && e.useNativeMessages(true)
+		isClaudeMessagesAPIKey(auth) && e.useNativeMessages(!helps.APIKeyModelIsCompat(req), auth)
 }
 
 type claudeOAuthCancellationError struct {

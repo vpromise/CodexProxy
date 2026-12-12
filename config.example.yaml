@@ -88,7 +88,8 @@ claude-code:
   # Credential cloak settings (including always and strict-mode) have no effect on those requests.
   # Native Messages also retains caller identity metadata, billing fields, and signed thinking blocks.
   # The gateway does not add identity metadata, recompute CCH, or supply a missing max_tokens in this mode.
-  # Payload rules targeting system or messages on these requests stop dispatch.
+  # Changes to prompts, tools, thinking, cache policy, metadata or context management
+  # stop dispatch. Explicit model suffixes are resolved before the final check.
   # Omitting this setting retains the legacy default.
   native-api-compatibility: true
   # Refresh the signed-in OAuth account's catalog and check plan-specific access.
@@ -159,6 +160,7 @@ streaming:
 #     prefix: "team-a"
 #     weight: 1
 #     proxy-url: "direct"
+#     preserve-native-body: true # Opt in this key even when native-api-compatibility is off.
 #     bind-ip: "192.0.2.10" # Optional local source IP for this Claude credential.
 #     max-in-flight: 3       # Optional per-credential override; 0 disables.
 #     queue-capacity: 12

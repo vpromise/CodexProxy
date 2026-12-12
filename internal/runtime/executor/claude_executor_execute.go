@@ -62,7 +62,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
 	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
 	customNative := e.customNativeMessages(auth, req, from, baseURL)
-	nativeWire := customNative || e.useNativeMessages(strictMessages)
+	nativeWire := customNative || e.useNativeMessages(strictMessages, auth)
 	controls := callerClaudeMessageControls(originalPayload, strictMessages, nativeWire)
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	callerSkippedCache := strictMessages && countCacheControls(originalPayload) == 0
@@ -97,6 +97,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			return resp, errThread
 		}
 	}
+	if errPrompt := helps.ValidateNativeClaudePrompt(nativeWire, originalPayload, body); errPrompt != nil {
+		return resp, errPrompt
+	}
 	nativeThinkingWire := bytes.Clone(body)
 
 	// Native Messages callers own their thinking controls. An explicit model
@@ -107,9 +110,13 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			return resp, err
 		}
 	}
-	if !nativeWire && rebuildMidSystemMessageEnabled(e.cfg, auth) {
+	if nativeWire {
+		body = helps.NormalizeClaudeAdvisorToolModels(body)
+	} else if rebuildMidSystemMessageEnabled(e.cfg, auth) {
 		body = rebuildMidSystemMessagesToTopLevel(body)
 	}
+	// Only caller-requested model suffixes may change the native prompt.
+	nativePrompt := body
 
 	// Apply cloaking (system prompt injection, fake user ID, sensitive word obfuscation)
 	// based on client type and configuration.
@@ -169,10 +176,11 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		}
 	}
 
-	body = helps.NormalizeClaudeAdvisorToolModels(body)
+	if !nativeWire {
+		body = helps.NormalizeClaudeAdvisorToolModels(body)
+	}
 	requestedModel := helps.PayloadRequestedModel(opts, req.Model)
 	requestPath := helps.PayloadRequestPath(opts)
-	beforePayloadRules := body
 	var touchedPayloadPaths map[string]bool
 	body, touchedPayloadPaths = helps.ApplyPayloadConfigWithTrackedPaths(
 		e.cfg,
@@ -187,7 +195,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		opts.Headers,
 		claudeMessagesTrackedPayloadPaths...,
 	)
-	if errPrompt := helps.ValidateNativeClaudePrompt(nativeWire, beforePayloadRules, body); errPrompt != nil {
+	if errPrompt := helps.ValidateNativeClaudePrompt(nativeWire, nativePrompt, body); errPrompt != nil {
 		return resp, errPrompt
 	}
 	contextManagementState.payloadRuleTouched = touchedPayloadPaths["context_management"]
@@ -344,6 +352,9 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 		if errThinking := helps.ValidateFinalClaudeThinking(controls.forLocalValidation(bodyForUpstream), req); errThinking != nil {
 			return resp, errThinking
 		}
+	}
+	if errPrompt := helps.ValidateNativeClaudePrompt(nativeWire, nativePrompt, bodyForUpstream); errPrompt != nil {
+		return resp, errPrompt
 	}
 	reporter.SetTranslatedReasoningEffort(bodyForUpstream, to.String())
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyForUpstream))

@@ -114,3 +114,28 @@ func TestPutClaudeKeysRejectsUnknownFingerprintProfile(t *testing.T) {
 		t.Fatalf("ClaudeKey = %+v, want the rejected write to change nothing", cfg.ClaudeKey)
 	}
 }
+
+func TestPatchClaudeKeyPreserveNativeBody(t *testing.T) {
+	cfg := &config.Config{ClaudeKey: []config.ClaudeKey{{APIKey: "fixture"}}}
+	h := &Handler{cfg: cfg, configFilePath: writeTestConfigFile(t)}
+	for _, tc := range []struct {
+		patch string
+		want  bool
+	}{
+		{`{"preserve-native-body":true}`, true},
+		{`{"prefix":"renamed"}`, true},
+		{`{"preserve-native-body":false}`, false},
+	} {
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		ctx.Request = httptest.NewRequest(http.MethodPatch, "/v0/management/claude-api-key", strings.NewReader(`{"index":0,"value":`+tc.patch+`}`))
+		h.PatchClaudeKey(ctx)
+		if rec.Code != http.StatusOK || cfg.ClaudeKey[0].PreserveNativeBody != tc.want {
+			t.Fatalf("patch %s returned %d, want preserve-native-body=%t", tc.patch, rec.Code, tc.want)
+		}
+		reloaded, err := config.LoadConfig(h.configFilePath)
+		if err != nil || reloaded == nil || len(reloaded.ClaudeKey) != 1 || reloaded.ClaudeKey[0].PreserveNativeBody != tc.want {
+			t.Fatalf("patch %s did not persist preserve-native-body=%t, reload error=%v", tc.patch, tc.want, err)
+		}
+	}
+}

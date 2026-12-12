@@ -107,6 +107,9 @@ func (s *ConfigSynthesizer) synthesizeClaudeKeys(ctx *SynthesisContext) []*corea
 		if bindIP != "" {
 			attrs["bind_ip"] = bindIP
 		}
+		if ck.PreserveNativeBody {
+			attrs["preserve_native_body"] = "true"
+		}
 		if ck.RebuildMidSystemMessage {
 			attrs["rebuild_mid_system_message"] = "true"
 		}

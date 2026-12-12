@@ -606,7 +606,7 @@ func TestClaudeNativeValidationPreservesUpstreamResponse(t *testing.T) {
 	}
 }
 
-func TestClaudeNativeZeroBudgetRespectsThinkingOverrides(t *testing.T) {
+func TestClaudeNativeZeroBudgetAllowsSuffixAndRejectsPolicyChanges(t *testing.T) {
 	const model = "claude-opus-5-5"
 	models := []config.PayloadModelRule{{Name: "*"}}
 	for _, tc := range []struct {
@@ -617,10 +617,10 @@ func TestClaudeNativeZeroBudgetRespectsThinkingOverrides(t *testing.T) {
 		{name: "model suffix", suffix: "(high)", wantType: "adaptive"},
 		{name: "override", payload: config.PayloadConfig{Override: []config.PayloadRule{{
 			Models: models, Params: map[string]any{"thinking": map[string]any{"type": "adaptive"}},
-		}}}, wantType: "adaptive"},
+		}}}, wantError: true},
 		{name: "filter", payload: config.PayloadConfig{Filter: []config.PayloadFilterRule{{
 			Models: models, Params: []string{"thinking"},
-		}}}},
+		}}}, wantError: true},
 		{name: "invalid override", payload: config.PayloadConfig{Override: []config.PayloadRule{{
 			Models: models, Params: map[string]any{"thinking.budget_tokens": 1024},
 		}}}, wantError: true},
@@ -639,7 +639,10 @@ func TestClaudeNativeZeroBudgetRespectsThinkingOverrides(t *testing.T) {
 				up := &midSystemUpstream{}
 				err := runFinalThinkingExecutor(path, NewClaudeExecutor(cfg), up.context(t, nil), midSystemAuth(), req)
 				if tc.wantError {
-					assertFinalThinkingRequestError(t, err, up.called)
+					var conflict *cliproxyauth.Error
+					if up.called || !errors.As(err, &conflict) || !conflict.IsRequestScoped() || conflict.StatusCode() != http.StatusInternalServerError {
+						t.Fatalf("expected a local policy conflict, dispatched=%t, error=%v", up.called, err)
+					}
 					return
 				}
 				if err != nil || !up.called {
@@ -762,13 +765,21 @@ func TestClaudeNativeStreamForwardsCurrentUpstreamSignature(t *testing.T) {
 		"data: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
 		"data: {\"type\":\"message_stop\"}\n\n"
 	for _, turn := range []struct {
-		payload, signature string
+		payload string
+		parts   []string
 	}{
-		{request, "Upstream/Current+A="},
-		{continuation, "Upstream/Current+B="},
+		{request, []string{"Upstream/Current+A="}},
+		{continuation, []string{"Upstream/", "Current+B="}},
+		{continuation, nil},
 	} {
-		upstreamStream := strings.Replace(stream, "Upstream/Current+A=", turn.signature, 1)
-		wantFrame := strings.Replace(signatureFrame, "Upstream/Current+A=", turn.signature, 1)
+		var frames []string
+		for _, part := range turn.parts {
+			frames = append(frames, strings.Replace(signatureFrame, "Upstream/Current+A=", part, 1))
+		}
+		upstreamStream := strings.Replace(stream, signatureFrame, strings.Join(frames, "\n\n"), 1)
+		if len(frames) == 0 {
+			upstreamStream = strings.Replace(upstreamStream, `"type":"thinking","thinking":""`, `"type":"text","text":"done"`, 1)
+		}
 		transport := roundTripperFunc(func(req *http.Request) (*http.Response, error) {
 			body, err := io.ReadAll(req.Body)
 			if err != nil {
@@ -798,8 +809,16 @@ func TestClaudeNativeStreamForwardsCurrentUpstreamSignature(t *testing.T) {
 			}
 			delivered.Write(chunk.Payload)
 		}
-		if output := delivered.String(); strings.Count(output, wantFrame) != 1 || strings.Count(output, `"type":"signature_delta"`) != 1 {
-			t.Fatalf("expected one unmodified upstream signature, got %s", delivered.String())
+		output := delivered.String()
+		if strings.Count(output, `"type":"signature_delta"`) != len(frames) || !strings.Contains(output, `"type":"message_stop"`) {
+			t.Fatalf("unexpected signature count or incomplete stream: %s", output)
+		}
+		for _, frame := range frames {
+			_, rest, found := strings.Cut(output, frame)
+			if !found {
+				t.Fatalf("missing, altered or reordered signature fragment: %s", frame)
+			}
+			output = rest
 		}
 	}
 }
