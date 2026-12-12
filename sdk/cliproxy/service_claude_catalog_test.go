@@ -8,12 +8,71 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	internalconfig "github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 )
+
+func TestOfficialClaudeCatalogFableRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.ClaudeCode.OfficialModelDiscovery = true
+		s := &Service{cfg: cfg, coreManager: coreauth.NewManager(nil, nil, nil)}
+		auth, err := s.coreManager.Register(t.Context(), &coreauth.Auth{ID: t.Name(), Provider: "claude", Metadata: map[string]any{
+			"account_uuid": "account", "organization_uuid": "org", "access_token": "fixture",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer registry.GetGlobalRegistry().UnregisterClient(auth.ID)
+		var catalogs, profiles, usages int
+		rt := claudeThreadServiceRoundTripper(func(r *http.Request) (*http.Response, error) {
+			status, header, body := http.StatusOK, make(http.Header), ""
+			switch r.URL.Path {
+			case "/v1/models":
+				catalogs++
+				body = `{"has_more":false,"data":[{"id":"claude-sonnet-5"},{"id":"claude-fable-5-2"}]}`
+			case "/api/oauth/profile":
+				profiles++
+				body = `{"organization":{"organization_type":"claude_pro"}}`
+			case "/api/oauth/usage":
+				usages++
+				switch usages {
+				case 1:
+					body = `{"extra_usage":{"is_enabled":true,"credits_can_pay":"yes"}}`
+				case 2:
+					status = http.StatusTooManyRequests
+					header.Set("Retry-After", "600")
+				default:
+					body = `{"extra_usage":{"is_enabled":false,"credits_can_pay":"no"}}`
+				}
+			default:
+				t.Fatal(r.URL.Path)
+			}
+			return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		})
+		ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt))
+		for minute := 0; minute <= 60; minute++ {
+			s.refreshOfficialClaudeCatalog(ctx, cfg, auth)
+			models := s.officialClaudeModels(auth)
+			want := 2
+			if minute >= 40 {
+				want = 1
+			}
+			if len(models) != want || models[len(models)-1].ID != "claude-sonnet-5" {
+				t.Fatalf("minute %d: got %d models, want %d including Sonnet", minute, len(models), want)
+			}
+			time.Sleep(time.Minute)
+		}
+		if catalogs != 61 || profiles != 1 || usages != 3 {
+			t.Fatalf("catalog/profile/usage calls = %d/%d/%d, want 61/1/3", catalogs, profiles, usages)
+		}
+	})
+}
 
 func TestOfficialClaudeCatalogFencesOrganizationChanges(t *testing.T) {
 	cfg := &config.Config{}
@@ -150,4 +209,77 @@ func TestOfficialClaudeCatalogLimitsConcurrentRequests(t *testing.T) {
 		release <- struct{}{}
 		<-started
 	}
+}
+
+func TestOfficialClaudeCatalogFableOwnerAndPartialFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := &config.Config{}
+		cfg.ClaudeCode.OfficialModelDiscovery = true
+		s := &Service{cfg: cfg, coreManager: coreauth.NewManager(nil, nil, nil)}
+		auth, err := s.coreManager.Register(t.Context(), &coreauth.Auth{ID: t.Name(), Provider: "claude", Metadata: map[string]any{
+			"account_uuid": "account", "organization_uuid": "first", "access_token": "fixture",
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer registry.GetGlobalRegistry().UnregisterClient(auth.ID)
+		var profiles, usages int
+		aliasFails := false
+		rt := claudeThreadServiceRoundTripper(func(r *http.Request) (*http.Response, error) {
+			status, header, body := http.StatusOK, make(http.Header), ""
+			switch r.URL.Path {
+			case "/v1/models":
+				body = `{"has_more":false,"data":[{"id":"claude-sonnet-5-20251001"},{"id":"claude-fable-5-2"}]}`
+			case "/v1/models/claude-sonnet-5":
+				status = http.StatusNotFound
+				if aliasFails {
+					status = http.StatusServiceUnavailable
+				}
+			case "/api/oauth/profile":
+				profiles++
+				body = `{"organization":{"organization_type":"claude_pro"}}`
+			case "/api/oauth/usage":
+				usages++
+				if usages == 1 || usages == 3 {
+					body = `{"extra_usage":{"is_enabled":true,"credits_can_pay":"yes"}}`
+				} else {
+					status = http.StatusTooManyRequests
+					header.Set("Retry-After", time.Now().Add(2*time.Hour).UTC().Format(http.TimeFormat))
+				}
+			default:
+				t.Fatal(r.URL.Path)
+			}
+			return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		})
+		ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt))
+		check := func(wantModels, wantProfiles, wantUsages int) {
+			t.Helper()
+			s.refreshOfficialClaudeCatalog(ctx, cfg, auth)
+			models := s.officialClaudeModels(auth)
+			if len(models) != wantModels || profiles != wantProfiles || usages != wantUsages {
+				t.Fatalf("models/profiles/usages = %d/%d/%d, want %d/%d/%d", len(models), profiles, usages, wantModels, wantProfiles, wantUsages)
+			}
+		}
+		check(2, 1, 1)
+		aliasFails = true
+		time.Sleep(30 * time.Minute)
+		check(2, 1, 2)
+		time.Sleep(30 * time.Minute)
+		check(1, 1, 2)
+		aliasFails = false
+		check(1, 1, 2)
+		update := auth.Clone()
+		update.Metadata["organization_uuid"] = "second"
+		auth, err = s.coreManager.Update(ctx, update)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(2, 2, 3)
+		s.coreManager.Remove(ctx, auth.ID)
+		auth, err = s.coreManager.Register(ctx, auth.Clone())
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(1, 3, 4)
+	})
 }

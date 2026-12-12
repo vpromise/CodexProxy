@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/proxyutil"
@@ -35,6 +36,7 @@ func officialClaudeOwner(auth *coreauth.Auth) claudeCatalogOwner {
 type claudeCatalogSnapshot struct {
 	owner  claudeCatalogOwner
 	models []*ModelInfo
+	fable  helps.ClaudeFableAccess
 }
 
 // Formatting differences in an upstream JSON object must not rebind the
@@ -212,23 +214,33 @@ func (s *Service) refreshOfficialClaudeCatalog(ctx context.Context, cfg *config.
 	if cfg != s.modelRegistrationConfig() || s.currentClaudeCatalogAuth(auth) == nil || ctx.Err() != nil {
 		return
 	}
-	models, err := executor.NewClaudeExecutor(cfg).FetchOfficialModels(ctx, auth)
+	owner := officialClaudeOwner(auth)
+	s.claudeCatalogMu.RLock()
+	snapshot := s.claudeCatalogs[auth.ID]
+	s.claudeCatalogMu.RUnlock()
+	if snapshot.owner != owner {
+		snapshot = claudeCatalogSnapshot{owner: owner}
+	}
+	previousAccess := snapshot.fable
+	models, err := executor.NewClaudeExecutor(cfg).RefreshOfficialModels(ctx, auth, &snapshot.fable)
 	if err != nil {
-		if ctx.Err() == nil {
-			entry := log.WithField("auth_index", auth.EnsureIndex()).WithError(err)
-			if s.officialClaudeModels(auth) == nil {
-				entry.Warn("Claude catalog refresh failed before any models were verified for this registration")
-			} else {
-				entry.Warn("Claude catalog refresh failed; retaining previously verified models")
-			}
+		if ctx.Err() != nil {
+			return
 		}
-		return
+		entry := log.WithField("auth_index", auth.EnsureIndex()).WithError(err)
+		if snapshot.models == nil {
+			entry.Warn("Claude catalog refresh failed before any models were verified for this registration")
+		} else {
+			models = slices.DeleteFunc(slices.Clone(snapshot.models), func(model *ModelInfo) bool {
+				return snapshot.fable.LostAccess(previousAccess, model.Name)
+			})
+			entry.WithField("retained", len(models)).Warn("Claude catalog refresh failed; retaining previously verified models")
+		}
 	}
 	latest := s.currentClaudeCatalogAuth(auth)
 	if latest == nil {
 		return
 	}
-	owner := officialClaudeOwner(auth)
 	s.cfgMu.RLock()
 	if s.cfg != cfg || ctx.Err() != nil {
 		s.cfgMu.RUnlock()
@@ -238,14 +250,14 @@ func (s *Service) refreshOfficialClaudeCatalog(ctx context.Context, cfg *config.
 	s.applyAuthModelRegistration(auth, func() {
 		s.claudeCatalogMu.Lock()
 		defer s.claudeCatalogMu.Unlock()
-		previous, exists := s.claudeCatalogs[auth.ID]
-		changed = !exists || previous.owner != owner || !sameClaudeCatalog(previous.models, models)
-		if changed {
-			if s.claudeCatalogs == nil {
-				s.claudeCatalogs = make(map[string]claudeCatalogSnapshot)
-			}
-			s.claudeCatalogs[auth.ID] = claudeCatalogSnapshot{owner: owner, models: models}
+		changed = (err == nil && snapshot.models == nil) || !sameClaudeCatalog(snapshot.models, models)
+		snapshot.models = models
+		// Cache updates (especially backoff) survive unchanged catalogs and
+		// failures in alias discovery after the permission check.
+		if s.claudeCatalogs == nil {
+			s.claudeCatalogs = make(map[string]claudeCatalogSnapshot)
 		}
+		s.claudeCatalogs[auth.ID] = snapshot
 	})
 	s.cfgMu.RUnlock()
 	if changed && s.refreshModelRegistrationForAuthWithContext(ctx, latest, nil) {

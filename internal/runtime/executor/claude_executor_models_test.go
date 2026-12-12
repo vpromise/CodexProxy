@@ -132,6 +132,7 @@ func TestOfficialClaudeCatalogAppliesAccountFableAccess(t *testing.T) {
 		{"Pro credits cannot pay", "claude_pro", `{"extra_usage":{"is_enabled":true,"credits_can_pay":"no"}}`, 200, false, false},
 		{"Pro promotional allowance", "claude_pro", `{"limits":[{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable","id":null}}}]}`, 200, true, true},
 		{"Model specific allowance", "claude_pro", `{"limits":[{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable","id":"claude-fable-5-2"}}}]}`, 200, false, true},
+		{"Scoped only when credits uncertain", "claude_pro", `{"extra_usage":{"is_enabled":true},"limits":[{"kind":"weekly_scoped","scope":{"model":{"id":"claude-fable-5-2"}}}]}`, 200, false, true},
 		{"Ultra", "claude_ultra", "", 200, true, true},
 		{"Profile unavailable", "", "", 503, false, false},
 	} {
