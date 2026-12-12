@@ -17,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
+	"github.com/tidwall/gjson"
 )
 
 var datedClaudeModelID = regexp.MustCompile(`^(claude-[a-z0-9.-]+)-[0-9]{8}$`)
@@ -177,6 +178,20 @@ func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxy
 		}
 		if model.MaxTokens > 0 {
 			info.MaxCompletionTokens = model.MaxTokens
+		}
+		// An upstream snapshot can outlive its embedded definition. Only infer
+		// manual budgets when the catalog explicitly describes a budget-only model.
+		const minBudget = 1024
+		if info.Thinking == nil && model.MaxTokens > minBudget {
+			capability := gjson.GetBytes(model.Wire, "capabilities.thinking")
+			if capability.Get("supported").Type == gjson.True &&
+				capability.Get("types.enabled.supported").Type == gjson.True &&
+				capability.Get("types.adaptive.supported").Type == gjson.False {
+				info.Thinking = &registry.ThinkingSupport{
+					Min: minBudget, Max: model.MaxTokens - 1,
+					ZeroAllowed: capability.Get("types.disabled.supported").Type == gjson.True,
+				}
+			}
 		}
 		models = append(models, info)
 	}

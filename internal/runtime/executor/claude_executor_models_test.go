@@ -7,7 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
+	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func TestOfficialClaudeCatalogRejectsIncompleteRefresh(t *testing.T) {
@@ -54,6 +58,65 @@ func TestOfficialClaudeCatalogRegistersVerifiedShortID(t *testing.T) {
 	if len(registered) != 3 || registered["claude-haiku-4-5"] != "claude-haiku-4-5-20251001" ||
 		registered["claude-sonnet-4-5-20250929"] == "" || registered["claude-haiku-4-5-20251001"] == "" {
 		t.Fatalf("unexpected registered model IDs: %v", registered)
+	}
+}
+
+func TestOfficialClaudeCatalogPreservesManualThinking(t *testing.T) {
+	// A snapshot can still be available upstream after it leaves the embedded catalog.
+	ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		var data string
+		switch r.URL.Path {
+		case "/v1/models":
+			data = `{"has_more":false,"data":[
+				{"id":"claude-opus-4-5-20251101","max_tokens":64000,"capabilities":{"thinking":{"supported":true,"types":{"enabled":{"supported":true},"disabled":{"supported":true},"adaptive":{"supported":false}}}}},
+				{"id":"claude-unknown","max_tokens":64000},
+				{"id":"claude-no-thinking","max_tokens":64000,"capabilities":{"thinking":{"supported":false}}},
+				{"id":"claude-adaptive","max_tokens":64000,"capabilities":{"thinking":{"supported":true,"types":{"enabled":{"supported":true},"adaptive":{"supported":true}}}}}
+			]}`
+		case "/v1/models/claude-opus-4-5":
+			data = `{"id":"claude-opus-4-5-20251101"}`
+		default:
+			t.Fatalf("unexpected lookup %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(data)), Header: make(http.Header), Request: r}, nil
+	})
+	ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt))
+	models, err := ex.FetchOfficialModels(ctx, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 5 {
+		t.Fatalf("expected snapshot, alias and three control models, got %d", len(models))
+	}
+	reg := registry.GetGlobalRegistry()
+	reg.RegisterClient(t.Name(), "claude", models)
+	defer reg.UnregisterClient(t.Name())
+	for _, m := range models {
+		if m.Name != "claude-opus-4-5-20251101" {
+			if m.Thinking != nil {
+				t.Errorf("%s acquired unsupported thinking settings", m.ID)
+			}
+			continue
+		}
+		for _, path := range []string{"count", "execute", "stream"} {
+			t.Run(m.ID+"/"+path, func(t *testing.T) {
+				body := []byte(`{"model":"` + m.ID + `","messages":[{"role":"user","content":"hello"}],"thinking":{"type":"enabled","budget_tokens":1024}}`)
+				if path != "count" {
+					body, _ = sjson.SetBytes(body, "max_tokens", 2048)
+				}
+				up := &midSystemUpstream{}
+				req := cliproxyexecutor.Request{Model: m.ID, Payload: body}
+				if err := runFinalThinkingExecutor(path, ex, authorize(up.context(t, nil)), auth, req); err != nil || !up.called {
+					t.Fatalf("dispatch=%t err=%v", up.called, err)
+				}
+				for _, field := range []string{"thinking.type", "thinking.budget_tokens", "max_tokens"} {
+					if gjson.GetBytes(body, field).Raw != gjson.GetBytes(up.body, field).Raw {
+						t.Errorf("changed %s", field)
+					}
+				}
+			})
+		}
 	}
 }
 
