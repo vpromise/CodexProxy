@@ -1376,15 +1376,17 @@ func resolveClaudeWirePolicy(cfg *config.Config, auth *cliproxyauth.Auth, apiKey
 	return policy, settings
 }
 
-func preserveClaudeCallerCache(body []byte, policy claudeWirePolicy, settings claudeCloakSettings, nativePrefix bool) bool {
-	if !nativePrefix || !policy.AutoCloak || settings.strictMode || len(settings.sensitiveWords) != 0 || settings.cacheUserID {
+func preserveClaudeCallerCache(body []byte, policy claudeWirePolicy, settings claudeCloakSettings, nativePrefix, callerManaged bool) bool {
+	if (!nativePrefix && !callerManaged) || !policy.AutoCloak || settings.strictMode || len(settings.sensitiveWords) != 0 || settings.cacheUserID {
 		return false
 	}
 	// Keep automatic caching on the existing breakpoint materialization path.
 	if isValidTopClaudeCacheControl(gjson.GetBytes(body, "cache_control")) {
 		return false
 	}
-	if callerClaudeSingleUserTurn(body) {
+	// A caller-selected block with no TTL remains the same breakpoint
+	// when a tool result extends the conversation.
+	if callerManaged || callerClaudeSingleUserTurn(body) {
 		return countCacheControls(body) > 0
 	}
 	callerCache := false
@@ -1409,7 +1411,7 @@ func applyCloaking(
 	confirmedClaudeCode bool,
 	cchSigning bool,
 ) ([]byte, bool, error) {
-	return applyCloakingInternal(ctx, cfg, auth, payload, apiKey, confirmedClaudeCode, cchSigning, true, false)
+	return applyCloakingInternal(ctx, cfg, auth, payload, apiKey, confirmedClaudeCode, cchSigning, true, false, false)
 }
 
 func applyCloakingInternal(
@@ -1421,12 +1423,12 @@ func applyCloakingInternal(
 	confirmedClaudeCode bool,
 	cchSigning bool,
 	obfuscateSensitiveWords bool,
-	nativePrefix bool,
+	nativePrefix, callerManaged bool,
 ) ([]byte, bool, error) {
 	policy, settings := resolveClaudeWirePolicy(cfg, auth, apiKey, confirmedClaudeCode)
 	// Auto may keep a native caller's cache prefix verbatim. Final OAuth
 	// identity and CCH processing still runs at the outbound Messages boundary.
-	if !policy.Cloak || preserveClaudeCallerCache(payload, policy, settings, nativePrefix) {
+	if !policy.Cloak || preserveClaudeCallerCache(payload, policy, settings, nativePrefix, callerManaged) {
 		return payload, false, nil
 	}
 	// A continuation inherits its system and tools from the stored thread.

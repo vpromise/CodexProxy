@@ -211,7 +211,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	// Messages path.
 	policy, settings := resolveClaudeWirePolicy(e.cfg, auth, apiKey, confirmedClaudeCode)
 	nativePrefix := nativeAnthropic && helps.ClaudeModelChecksThinkingPrefix(req, upstreamModel)
-	cloaked := !nativeWire && policy.Cloak && !preserveClaudeCallerCache(body, policy, settings, nativePrefix)
+	cloaked := !nativeWire && policy.Cloak && !preserveClaudeCallerCache(body, policy, settings, nativePrefix, callerCache)
 	nativePassthrough := confirmedClaudeCode && !cloaked
 	body = restoreClaudeHelperOutputConfigIfEligible(nativeThinkingWire, body, req, opts, from.String(), to.String(), claudeCodeDetection, nativePassthrough)
 	if cloaked {

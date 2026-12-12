@@ -234,3 +234,41 @@ func TestClaudeCallerManagedCachePool(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeCallerCachePrefixStableOnToolContinuation(t *testing.T) {
+	ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
+	for _, model := range []string{"claude-fable-5-2", "claude-opus-5-5"} {
+		for _, field := range []string{"messages.0.content.0.cache_control", "tools.0.cache_control", "system.0.cache_control"} {
+			t.Run(model+"/"+field, func(t *testing.T) {
+				second, _ := sjson.SetBytes(buildThinkingHistoryPayload(t, []string{"signed-history"}, "question"), "model", model)
+				second, _ = sjson.SetRawBytes(second, "system", []byte(`[{"type":"text","text":"Client instructions."}]`))
+				second, _ = sjson.SetRawBytes(second, field, []byte(`{"type":"ephemeral"}`))
+				first, _ := sjson.DeleteBytes(second, "messages.2")
+				first, _ = sjson.DeleteBytes(first, "messages.1")
+				for _, path := range []string{"execute", "stream", "count"} {
+					for i, body := range [][]byte{first, second} {
+						if path == "count" {
+							body, _ = sjson.DeleteBytes(body, "max_tokens")
+						}
+						up := &midSystemUpstream{}
+						err := runFinalThinkingExecutor(path, ex, authorize(up.context(t, nil)), auth, cliproxyexecutor.Request{Model: model, Payload: body})
+						if err != nil || !up.called {
+							t.Fatalf("%s turn %d: %v", path, i, err)
+						}
+						// This pool still uses upstream accounting metadata. Verify the
+						// caller's actual instruction block independently of that metadata.
+						system := gjson.GetBytes(up.body, "system").Array()
+						if len(system) == 0 || system[len(system)-1].Raw != gjson.GetBytes(first, "system.0").Raw {
+							t.Errorf("%s turn %d changed caller system block", path, i)
+						}
+						for _, k := range []string{"messages.0", "tools"} {
+							if gjson.GetBytes(up.body, k).Raw != gjson.GetBytes(first, k).Raw {
+								t.Errorf("%s turn %d changed %s", path, i, k)
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}

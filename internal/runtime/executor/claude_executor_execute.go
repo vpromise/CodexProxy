@@ -136,6 +136,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 			cchSigning,
 			false,
 			nativeAnthropic && (blockCacheSingleTurn || helps.ClaudeModelChecksThinkingPrefix(req, upstreamModel)),
+			callerCache,
 		)
 		if err != nil {
 			return resp, err
