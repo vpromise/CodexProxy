@@ -123,6 +123,7 @@ func (e *ClaudeExecutor) RefreshOfficialModels(ctx context.Context, auth *clipro
 	}
 
 	canonical := make(map[string]claudeOfficialModel)
+	seenCursors := make(map[string]bool)
 	last := ""
 	var fableIDs []string
 	for {
@@ -158,9 +159,10 @@ func (e *ClaudeExecutor) RefreshOfficialModels(ctx context.Context, auth *clipro
 		if !*page.HasMore {
 			break
 		}
-		if page.LastID == "" || page.LastID == last {
+		if page.LastID == "" || seenCursors[page.LastID] {
 			return nil, fmt.Errorf("Claude model catalog did not advance the cursor")
 		}
+		seenCursors[page.LastID] = true
 		last = page.LastID
 	}
 

@@ -214,11 +214,12 @@ func (s *Service) dueOfficialClaudeCatalogs(running map[string]*officialClaudeRe
 	eligible := make(map[string]bool)
 	present := make(map[string]claudeCatalogOwner)
 	var waiting []*officialClaudeRefresh
-	if cfg != nil && cfg.ClaudeCode.OfficialModelDiscovery && s.coreManager != nil {
+	enabled := cfg != nil && cfg.ClaudeCode.OfficialModelDiscovery
+	if s.coreManager != nil {
 		for _, auth := range s.coreManager.List() {
 			owner := officialClaudeOwner(auth)
 			present[auth.ID] = owner
-			if auth.Disabled || auth.Status == coreauth.StatusDisabled || !executor.HasOfficialClaudeCatalog(auth) {
+			if !enabled || auth.Disabled || auth.Status == coreauth.StatusDisabled || !executor.HasOfficialClaudeCatalog(auth) {
 				continue
 			}
 			route, allowed := officialClaudeCatalogRoute(cfg, owner.account)
@@ -245,6 +246,14 @@ func (s *Service) dueOfficialClaudeCatalogs(running map[string]*officialClaudeRe
 	for id, snapshot := range s.claudeCatalogs {
 		if owner, ok := present[id]; !ok || snapshot.owner != owner {
 			delete(s.claudeCatalogs, id)
+		} else if !enabled {
+			// Disabling discovery drops grants and models, but cannot shorten
+			// Retry-After for the very same registration.
+			if snapshot.backoff.RetryAt.After(time.Now()) || snapshot.fable.Backoff.RetryAt.After(time.Now()) {
+				s.claudeCatalogs[id] = claudeCatalogSnapshot{owner: owner, backoff: snapshot.backoff, fable: helps.ClaudeFableAccess{Backoff: snapshot.fable.Backoff}}
+			} else {
+				delete(s.claudeCatalogs, id)
+			}
 		}
 	}
 	s.claudeCatalogMu.Unlock()
@@ -284,7 +293,9 @@ func (s *Service) refreshOfficialClaudeCatalog(ctx context.Context, cfg *config.
 		}
 		if slices.ContainsFunc(snapshot.models, lost) {
 			snapshot.models = slices.DeleteFunc(slices.Clone(snapshot.models), lost)
-			s.publishClaudeCatalog(ctx, cfg, auth, snapshot)
+			if !s.publishClaudeCatalog(ctx, cfg, auth, snapshot) {
+				s.retainClaudeCatalogRestrictions(ctx, auth, snapshot)
+			}
 		}
 	}
 	models, err := executor.NewClaudeExecutor(cfg).RefreshOfficialModels(ctx, auth, &snapshot.fable, withdraw)
@@ -297,10 +308,10 @@ func (s *Service) refreshOfficialClaudeCatalog(ctx context.Context, cfg *config.
 		log.WithField("auth_index", auth.EnsureIndex()).WithError(err).
 			WithField("retained", len(snapshot.models)).Warn("Claude catalog refresh failed")
 	}
-	// Keep only a rate limit if cancellation or a reload invalidates the worker.
-	if !s.publishClaudeCatalog(ctx, cfg, auth, snapshot) && (snapshot.backoff.RetryAt.After(time.Now()) ||
-		snapshot.fable.Backoff.RetryAt.After(time.Now())) {
-		s.rememberClaudeCatalogBackoff(auth.ID, snapshot)
+	// A stale worker can only restrict access or extend a cooldown.
+	if !s.publishClaudeCatalog(ctx, cfg, auth, snapshot) && (!previousAccess.Expiry().IsZero() ||
+		snapshot.backoff.RetryAt.After(time.Now()) || snapshot.fable.Backoff.RetryAt.After(time.Now())) {
+		s.retainClaudeCatalogRestrictions(ctx, auth, snapshot)
 	}
 }
 
@@ -336,17 +347,28 @@ func (s *Service) publishClaudeCatalog(ctx context.Context, cfg *config.Config, 
 	return published
 }
 
-func (s *Service) rememberClaudeCatalogBackoff(id string, pending claudeCatalogSnapshot) {
+func (s *Service) retainClaudeCatalogRestrictions(ctx context.Context, auth *coreauth.Auth, pending claudeCatalogSnapshot) {
+	id := auth.ID
 	latest, ok := s.latestAuthForModelRegistration(id)
 	if !ok || officialClaudeOwner(latest) != pending.owner {
 		return
 	}
+	changed := false
 	s.applyAuthModelRegistration(latest, func() {
 		s.claudeCatalogMu.Lock()
 		defer s.claudeCatalogMu.Unlock()
 		current := s.claudeCatalogs[id]
 		if current.owner != pending.owner {
 			current = claudeCatalogSnapshot{owner: pending.owner}
+		}
+		if latest.CredentialVersion == auth.CredentialVersion && !current.fable.Expiry().IsZero() {
+			before := current.fable
+			current.fable.RestrictTo(pending.fable)
+			models := slices.DeleteFunc(slices.Clone(current.models), func(model *ModelInfo) bool {
+				return current.fable.LostAccess(before, model.Name)
+			})
+			changed = len(models) != len(current.models)
+			current.models = models
 		}
 		if pending.fable.Backoff.RetryAt.After(current.fable.Backoff.RetryAt) {
 			current.fable.Backoff = pending.fable.Backoff
@@ -359,4 +381,9 @@ func (s *Service) rememberClaudeCatalogBackoff(id string, pending claudeCatalogS
 		}
 		s.claudeCatalogs[id] = current
 	})
+	if changed && !latest.Disabled && latest.Status != coreauth.StatusDisabled {
+		// The worker may already be canceled. Update local registration only
+		// after releasing the manager and catalog locks.
+		s.refreshModelRegistrationForAuthWithContext(context.WithoutCancel(ctx), latest, nil)
+	}
 }

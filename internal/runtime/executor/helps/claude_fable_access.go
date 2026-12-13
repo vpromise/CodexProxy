@@ -55,8 +55,8 @@ func (a *ClaudeFableAccess) Resolve(ctx context.Context, index string, ids []str
 			Organization claudePlan `json:"organization"`
 		}
 		status, wait, err := fetch("/api/oauth/profile", &profile)
-		// A canceled worker must still convey a received rate limit.
-		if ctx.Err() != nil && status != http.StatusTooManyRequests {
+		// A canceled worker must still convey a rate limit or revocation.
+		if ctx.Err() != nil && err != nil && !claudeCatalogRestriction(status) {
 			return nil
 		}
 		if err != nil || profile.Organization.Type == "" {
@@ -76,9 +76,12 @@ func (a *ClaudeFableAccess) Resolve(ctx context.Context, index string, ids []str
 
 	grant := fableGrant{family: a.plan.includesFable()}
 	if !grant.family && a.plan.Type != "claude_free" {
+		if ctx.Err() != nil {
+			return nil
+		}
 		var usage claudeFableUsage
 		status, wait, err := fetch("/api/oauth/usage", &usage)
-		if ctx.Err() != nil && status != http.StatusTooManyRequests {
+		if ctx.Err() != nil && err != nil && !claudeCatalogRestriction(status) {
 			return nil
 		}
 		var known bool
@@ -98,6 +101,39 @@ func (a *ClaudeFableAccess) Resolve(ctx context.Context, index string, ids []str
 		a.validUntil = a.profileUntil
 	}
 	return a.match(ids)
+}
+
+func claudeCatalogRestriction(status int) bool {
+	return status == http.StatusTooManyRequests || status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
+// RestrictTo applies only withdrawals from a superseded worker. Neither a
+// newly granted ID nor an extended lifetime may cross a configuration change.
+func (a *ClaudeFableAccess) RestrictTo(pending ClaudeFableAccess) {
+	if len(a.allowed) == 0 {
+		return
+	}
+	allowed := pending.previous(time.Now())
+	kept := make(map[string]bool)
+	for id := range a.allowed {
+		if allowed[id] {
+			kept[id] = true
+		}
+	}
+	if len(kept) == len(a.allowed) {
+		return
+	}
+	if len(kept) == 0 {
+		*a = ClaudeFableAccess{Backoff: a.Backoff}
+		// A verified denial is safe to cache. A failed lookup or a grant
+		// for a different set of models cannot provide a negative TTL.
+		if !pending.grant.family && len(pending.grant.scoped) == 0 && pending.validUntil.After(time.Now()) {
+			a.plan, a.profileUntil, a.validUntil = pending.plan, pending.profileUntil, pending.validUntil
+		}
+		return
+	}
+	a.allowed = kept
+	a.grant = fableGrant{scoped: kept}
 }
 
 func (p claudePlan) includesFable() bool {

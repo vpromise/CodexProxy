@@ -426,3 +426,124 @@ func TestOfficialClaudeCatalogRetryAcrossReload(t *testing.T) {
 		})
 	}
 }
+
+func TestOfficialClaudeCatalogDiscoveryToggleKeepsRetry(t *testing.T) {
+	for _, stage := range []string{"models", "usage"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, cfg, auth := fableCatalogFixture(t)
+				var hits int
+				rt := claudeThreadServiceRoundTripper(func(r *http.Request) (*http.Response, error) {
+					status, header, body := http.StatusOK, make(http.Header), ""
+					switch r.URL.Path {
+					case "/v1/models":
+						body = `{"has_more":false,"data":[{"id":"claude-sonnet-5"},{"id":"claude-fable-5-2"}]}`
+					case "/api/oauth/profile":
+						body = `{"organization":{"organization_type":"claude_pro"}}`
+					case "/api/oauth/usage":
+						body = `{"extra_usage":{"is_enabled":false}}`
+					default:
+						t.Fatal(r.URL.Path)
+					}
+					if strings.HasSuffix(r.URL.Path, "/"+stage) {
+						hits++
+						if hits == 1 {
+							status = http.StatusTooManyRequests
+							header.Set("Retry-After", "7200")
+						}
+					}
+					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})
+				ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt))
+				s.refreshOfficialClaudeCatalog(ctx, cfg, auth)
+				off := *cfg
+				off.ClaudeCode.OfficialModelDiscovery = false
+				s.cfg = &off
+				if len(s.dueOfficialClaudeCatalogs(nil)) != 0 || len(s.officialClaudeModels(auth)) != 0 {
+					t.Fatal("disabled discovery retained models or scheduled a refresh")
+				}
+				s.cfg = cfg
+				time.Sleep(time.Hour)
+				s.refreshOfficialClaudeCatalog(ctx, cfg, auth)
+				if hits != 1 {
+					t.Fatalf("early retry after toggle: %d", hits)
+				}
+				time.Sleep(time.Hour)
+				s.refreshOfficialClaudeCatalog(ctx, cfg, auth)
+				if hits != 2 || len(s.officialClaudeModels(auth)) != 1 {
+					t.Fatal("did not resume at the deadline")
+				}
+			})
+		})
+	}
+}
+
+func TestOfficialClaudeCatalogRevocationAcrossReload(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		cancel bool
+	}{{401, false}, {403, false}, {200, false}, {200, true}, {403, true}, {429, false}} {
+		t.Run(fmt.Sprintf("%d/cancel=%t", tc.status, tc.cancel), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, cfg, auth := fableCatalogFixture(t)
+				job, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var hits int
+				rt := claudeThreadServiceRoundTripper(func(r *http.Request) (*http.Response, error) {
+					status, header, body := http.StatusOK, make(http.Header), ""
+					switch r.URL.Path {
+					case "/v1/models":
+						body = `{"has_more":false,"data":[{"id":"claude-sonnet-5"},{"id":"claude-fable-5-2-20251001"}]}`
+					case "/v1/models/claude-fable-5-2":
+						body = `{"id":"claude-fable-5-2-20251001"}`
+					case "/api/oauth/profile":
+						body = `{"organization":{"organization_type":"claude_pro"}}`
+					case "/api/oauth/usage":
+						hits++
+						body = `{"extra_usage":{"is_enabled":true,"credits_can_pay":"yes"}}`
+						if hits >= 2 {
+							status = tc.status
+							body = `{"extra_usage":{"is_enabled":false}}`
+							if hits == 2 {
+								next := *cfg
+								s.cfg = &next
+								if tc.cancel {
+									cancel()
+								}
+							}
+						}
+					default:
+						t.Fatal(r.URL.Path)
+					}
+					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})
+				ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt))
+				s.refreshOfficialClaudeCatalog(ctx, cfg, auth)
+				if len(s.officialClaudeModels(auth)) != 3 {
+					t.Fatal("missing initial grant or alias")
+				}
+				time.Sleep(30 * time.Minute)
+				s.refreshOfficialClaudeCatalog(context.WithValue(job, "cliproxy.roundtripper", http.RoundTripper(rt)), cfg, auth)
+				want := 1
+				if tc.status == 429 {
+					want = 3
+				}
+				check := func() {
+					t.Helper()
+					for _, models := range [][]*ModelInfo{s.officialClaudeModels(auth), registry.GetGlobalRegistry().GetModelsForClient(auth.ID)} {
+						if len(models) != want || (want == 1 && models[0].ID != "claude-sonnet-5") {
+							t.Fatalf("got %d models, want %d after reload", len(models), want)
+						}
+					}
+				}
+				check()
+				time.Sleep(time.Minute)
+				s.refreshOfficialClaudeCatalog(ctx, s.cfg, auth)
+				check()
+				if hits != 2 {
+					t.Fatal("lost retry deadline on reload")
+				}
+			})
+		})
+	}
+}

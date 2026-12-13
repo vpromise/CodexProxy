@@ -181,3 +181,21 @@ func TestOfficialClaudeCatalogAppliesAccountFableAccess(t *testing.T) {
 		})
 	}
 }
+
+func TestOfficialClaudeCatalogRejectsCursorCycle(t *testing.T) {
+	auth := &cliproxyauth.Auth{Provider: "claude", Metadata: map[string]any{"access_token": "fixture"}}
+	calls := 0
+	rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		if calls > 3 {
+			t.Fatal("followed a repeated cursor")
+		}
+		cursor := []string{"a", "b", "a"}[calls-1]
+		body := `{"data":[],"has_more":true,"last_id":"` + cursor + `"}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+	})
+	ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt))
+	if models, err := NewClaudeExecutor(nil).FetchOfficialModels(ctx, auth); err == nil || models != nil || calls != 3 {
+		t.Fatalf("invalid pagination: calls=%d models=%d err=%v", calls, len(models), err)
+	}
+}
