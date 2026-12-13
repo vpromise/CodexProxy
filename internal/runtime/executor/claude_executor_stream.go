@@ -62,6 +62,9 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	originalPayload := originalPayloadSource
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, false, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
+	if nativeAnthropic && UsesOfficialClaudeCatalog(auth) {
+		req = helps.BindClaudeCatalogModel(req, auth, baseModel)
+	}
 	customNative := e.customNativeMessages(ctx, auth, req, from, baseURL)
 	controls := e.callerClaudeMessageControls(ctx, auth, req, opts, originalPayload, nativeAnthropic, customNative)
 	strictMessages, nativeWire, callerCache := controls.strict, controls.nativeWire, controls.callerCache

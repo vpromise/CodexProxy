@@ -90,7 +90,13 @@ func TestOfficialClaudeCatalogPreservesManualThinking(t *testing.T) {
 		t.Fatalf("expected snapshot, alias and three control models, got %d", len(models))
 	}
 	reg := registry.GetGlobalRegistry()
-	reg.RegisterClient(t.Name(), "claude", models)
+	reg.RegisterClient(auth.ID, "claude", models)
+	defer reg.UnregisterClient(auth.ID)
+	// A different account can publish the same alias without budget support.
+	reg.RegisterClient(t.Name(), "claude", []*registry.ModelInfo{{
+		ID: "claude-opus-4-5", Name: "claude-opus-4-5-20251201", Type: "claude",
+		OfficialClaudeModel: []byte(`{"id":"claude-opus-4-5-20251201"}`),
+	}})
 	defer reg.UnregisterClient(t.Name())
 	for _, m := range models {
 		if m.Name != "claude-opus-4-5-20251101" {

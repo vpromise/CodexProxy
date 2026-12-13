@@ -1402,6 +1402,14 @@ func (r *ModelRegistry) GetModelProviders(modelID string) []string {
 	return result
 }
 
+// GetModelInfoForClient returns only this client's registration, without
+// falling back to another client's metadata for the same public alias.
+func (r *ModelRegistry) GetModelInfoForClient(clientID, modelID string) *ModelInfo {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	return cloneModelInfo(r.clientModelInfos[clientID][modelID])
+}
+
 // GetModelInfo returns active provider-scoped metadata, or global metadata when provider is empty.
 func (r *ModelRegistry) GetModelInfo(modelID, provider string) *ModelInfo {
 	provider = strings.ToLower(strings.TrimSpace(provider))

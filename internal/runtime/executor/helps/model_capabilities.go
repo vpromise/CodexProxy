@@ -1,6 +1,7 @@
 package helps
 
 import (
+	"maps"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -17,8 +18,28 @@ func APIKeyModelIsCompat(req cliproxyexecutor.Request) bool {
 	return ok && modelInfo != nil && modelInfo.IsCompat
 }
 
-// ApplyRequestThinking preserves the registry lookup path unless the auth
-// manager bound an exact configured API-key model definition to this attempt.
+const claudeCatalogModelKey = "cliproxy.claude_catalog_model"
+
+// BindClaudeCatalogModel pins a verified OAuth snapshot to one attempt.
+// A retry on another account must not mutate the caller's shared metadata.
+func BindClaudeCatalogModel(req cliproxyexecutor.Request, auth *cliproxyauth.Auth, model string) cliproxyexecutor.Request {
+	reg := registry.GetGlobalRegistry()
+	info := reg.GetModelInfoForClient(auth.ID, model)
+	if prefix := strings.TrimSpace(auth.Prefix); info == nil && prefix != "" {
+		info = reg.GetModelInfoForClient(auth.ID, prefix+"/"+model)
+	}
+	if info == nil || len(info.OfficialClaudeModel) == 0 {
+		return req
+	}
+	info.ID = model
+	metadata := make(map[string]any, len(req.Metadata)+1)
+	maps.Copy(metadata, req.Metadata)
+	metadata[claudeCatalogModelKey] = info
+	req.Metadata = metadata
+	return req
+}
+
+// ApplyRequestThinking prefers the model definition selected for this attempt.
 func ApplyRequestThinking(body []byte, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, fromFormat, toFormat, provider string) ([]byte, error) {
 	originalSource := opts.OriginalRequest
 	if len(originalSource) == 0 {
@@ -27,6 +48,9 @@ func ApplyRequestThinking(body []byte, req cliproxyexecutor.Request, opts clipro
 	summaryConfig := translatedRequestSummaryConfig(body, req.Payload, originalSource, req.Model, fromFormat, toFormat)
 	if modelInfo, ok := cliproxyauth.ResolvedAPIKeyModelInfo(req); ok {
 		return thinking.ApplyThinkingWithModelInfoAndSummary(body, originalSource, req.Model, fromFormat, toFormat, provider, modelInfo, summaryConfig)
+	}
+	if info, ok := req.Metadata[claudeCatalogModelKey].(*registry.ModelInfo); ok && info != nil {
+		return thinking.ApplyThinkingWithModelInfoAndSummary(body, nil, req.Model, fromFormat, toFormat, provider, info, summaryConfig)
 	}
 	return thinking.ApplyThinkingWithSummary(body, req.Model, fromFormat, toFormat, provider, summaryConfig)
 }
@@ -67,6 +91,9 @@ func claudeModelInfoForRequest(req cliproxyexecutor.Request, model string) *regi
 		}
 	}
 	if modelInfo == nil {
+		if info, ok := req.Metadata[claudeCatalogModelKey].(*registry.ModelInfo); ok && info != nil && info.ID == finalModel {
+			return info
+		}
 		modelInfo = registry.LookupModelInfo(finalModel, "claude")
 	}
 	return modelInfo
