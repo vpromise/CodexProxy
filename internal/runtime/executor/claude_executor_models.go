@@ -14,6 +14,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
 	"github.com/tidwall/gjson"
@@ -206,20 +207,7 @@ func (e *ClaudeExecutor) RefreshOfficialModels(ctx context.Context, auth *clipro
 		if model.MaxTokens > 0 {
 			info.MaxCompletionTokens = model.MaxTokens
 		}
-		// An upstream snapshot can outlive its embedded definition. Only infer
-		// manual budgets when the catalog explicitly describes a budget-only model.
-		const minBudget = 1024
-		if info.Thinking == nil && model.MaxTokens > minBudget {
-			capability := gjson.GetBytes(model.Wire, "capabilities.thinking")
-			if capability.Get("supported").Type == gjson.True &&
-				capability.Get("types.enabled.supported").Type == gjson.True &&
-				capability.Get("types.adaptive.supported").Type == gjson.False {
-				info.Thinking = &registry.ThinkingSupport{
-					Min: minBudget, Max: model.MaxTokens - 1,
-					ZeroAllowed: capability.Get("types.disabled.supported").Type == gjson.True,
-				}
-			}
-		}
+		info.Thinking = model.thinkingSupport(info)
 		models = append(models, info)
 	}
 	verified := make(map[string]bool)
@@ -245,6 +233,35 @@ func (e *ClaudeExecutor) RefreshOfficialModels(ctx context.Context, auth *clipro
 	}
 	slices.SortFunc(models, func(a, b *registry.ModelInfo) int { return strings.Compare(a.ID, b.ID) })
 	return models, nil
+}
+
+// Keep the inherited limits unless the catalog explicitly establishes a
+// different contract. Short aliases share the source definition.
+func (m claudeOfficialModel) thinkingSupport(info *registry.ModelInfo) *registry.ThinkingSupport {
+	const minBudget = 1024
+	capability := gjson.GetBytes(m.Wire, "capabilities.thinking")
+	if capability.Get("supported").Type != gjson.True {
+		return info.Thinking
+	}
+	manual := capability.Get("types.enabled.supported").Type
+	disabled := capability.Get("types.disabled.supported")
+	if info.Thinking == nil {
+		// An upstream snapshot can outlive its embedded definition.
+		if m.MaxTokens <= minBudget || manual != gjson.True || capability.Get("types.adaptive.supported").Type != gjson.False {
+			return nil
+		}
+		return &registry.ThinkingSupport{Min: minBudget, Max: m.MaxTokens - 1, ZeroAllowed: disabled.Type == gjson.True}
+	}
+	if len(info.Thinking.Levels) == 0 || manual != gjson.False || !thinking.ClaudeSupportsAdaptiveThinking(info) {
+		return info.Thinking
+	}
+	adaptive := *info.Thinking
+	adaptive.Min, adaptive.Max = 0, 0
+	adaptive.DynamicAllowed = true
+	if disabled.IsBool() {
+		adaptive.ZeroAllowed = disabled.Bool()
+	}
+	return &adaptive
 }
 
 func (m claudeOfficialModel) isFable() bool {

@@ -199,3 +199,87 @@ func TestOfficialClaudeCatalogRejectsCursorCycle(t *testing.T) {
 		t.Fatalf("invalid pagination: calls=%d models=%d err=%v", calls, len(models), err)
 	}
 }
+
+func TestClaudeCatalogThinkingModes(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, capability, suffix, mode, effort string
+	}{
+		{"hybrid auto", "claude-opus-4-6", `{"supported":true,"types":{"enabled":{"supported":true},"adaptive":{"supported":true}}}`, "(auto)", "adaptive", ""},
+		{"hybrid dynamic", "claude-sonnet-4-6", `{"supported":true,"types":{"enabled":{"supported":true},"adaptive":{"supported":true}}}`, "(-1)", "adaptive", ""},
+		{"adaptive only", "claude-opus-4-7", `{"supported":true,"types":{"enabled":{"supported":false},"adaptive":{"supported":true}}}`, "(1024)", "adaptive", "low"},
+		{"incomplete", "claude-opus-4-6", `{"types":{"adaptive":{"supported":true}}}`, "(auto)", "disabled", ""},
+		{"inconsistent", "claude-opus-4-6", `{"supported":false,"types":{"adaptive":{"supported":true}}}`, "(auto)", "disabled", ""},
+		{"no manual flag", "claude-opus-4-6", `{"supported":true,"types":{"adaptive":{"supported":true}}}`, "(1024)", "disabled", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
+			rt := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/v1/models" {
+					t.Fatalf("unexpected request %s", r.URL.Path)
+				}
+				body := `{"has_more":false,"data":[{"id":"` + tc.id + `","max_tokens":64000,"capabilities":{"thinking":` + tc.capability + `}}]}`
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header), Request: r}, nil
+			})
+			ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt))
+			models, err := ex.FetchOfficialModels(ctx, auth)
+			if err != nil || len(models) != 1 {
+				t.Fatalf("catalog size %d err=%v", len(models), err)
+			}
+			reg := registry.GetGlobalRegistry()
+			reg.RegisterClient(auth.ID, "claude", models)
+			defer reg.UnregisterClient(auth.ID)
+			for _, path := range []string{"execute", "stream", "count"} {
+				model := tc.id + tc.suffix
+				body := []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"hello"}]}`)
+				want := tc.mode
+				if path != "count" {
+					body, _ = sjson.SetBytes(body, "max_tokens", 384)
+				} else if want == "disabled" {
+					want = "enabled"
+				}
+				up := &midSystemUpstream{}
+				req := cliproxyexecutor.Request{Model: model, Payload: body}
+				if errRun := runFinalThinkingExecutor(path, ex, authorize(up.context(t, nil)), auth, req); errRun != nil || !up.called {
+					t.Fatalf("%s dispatch=%v err=%v", path, up.called, errRun)
+				}
+				if mode := gjson.GetBytes(up.body, "thinking.type").String(); mode != want {
+					t.Errorf("%s mode %q, want %q", path, mode, want)
+				}
+				if effort := gjson.GetBytes(up.body, "output_config.effort").String(); effort != tc.effort {
+					t.Errorf("%s effort %q, want %q", path, effort, tc.effort)
+				}
+				if want == "adaptive" && gjson.GetBytes(up.body, "thinking.budget_tokens").Exists() {
+					t.Errorf("%s has a manual budget", path)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeStaticAccountDoesNotBorrowAdaptiveSuffix(t *testing.T) {
+	const base = "claude-opus-4-6"
+	reg := registry.GetGlobalRegistry()
+	key := &cliproxyauth.Auth{ID: t.Name(), Provider: "claude", Attributes: map[string]string{"api_key": "fixture-key"}}
+	reg.RegisterClient(key.ID, "claude", registry.GetClaudeModels())
+	defer reg.UnregisterClient(key.ID)
+	official := registry.LookupStaticModelInfoByChannel(base, "claude")
+	official.OfficialClaudeModel = []byte(`{"capabilities":{"thinking":{"supported":true,"types":{"adaptive":{"supported":true},"enabled":{"supported":true}}}}}`)
+	reg.RegisterClient("official-"+t.Name(), "claude", []*registry.ModelInfo{official})
+	defer reg.UnregisterClient("official-" + t.Name())
+	ex := NewClaudeExecutor(nil)
+	for _, path := range []string{"execute", "stream", "count"} {
+		up := &midSystemUpstream{}
+		model := base + "(auto)"
+		body := []byte(`{"model":"` + model + `","messages":[{"role":"user","content":"hello"}]}`)
+		if path != "count" {
+			body, _ = sjson.SetBytes(body, "max_tokens", 2048)
+		}
+		err := runFinalThinkingExecutor(path, ex, up.context(t, nil), key, cliproxyexecutor.Request{Model: model, Payload: body})
+		if err != nil || !up.called {
+			t.Fatalf("%s dispatch=%v err=%v", path, up.called, err)
+		}
+		if mode := gjson.GetBytes(up.body, "thinking.type").String(); mode != "enabled" {
+			t.Errorf("%s selected another account's mode %q", path, mode)
+		}
+	}
+}

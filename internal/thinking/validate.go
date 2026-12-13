@@ -83,8 +83,7 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 	strictBudget := !fromSuffix && fromFormat != "" && isSameProviderFamily(fromFormat, toFormat) && !modelFamilyMismatch
 	budgetDerivedFromLevel := false
 
-	capability := detectModelCapability(modelInfo)
-	switch capability {
+	switch toCapability {
 	case CapabilityBudgetOnly:
 		if config.Mode == ModeLevel {
 			if config.Level == LevelAuto {
@@ -154,8 +153,11 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 		}
 	}
 
-	// Convert ModeAuto to mid-range if dynamic not allowed
-	if config.Mode == ModeAuto && !support.DynamicAllowed {
+	// A native auto suffix may select adaptive thinking on a verified
+	// hybrid model. Keep the existing fallback for other providers and bodies.
+	if config.Mode == ModeAuto && !support.DynamicAllowed &&
+		!(fromSuffix && fromFormat == "claude" && toFormat == "claude" &&
+			toCapability == CapabilityHybrid && ClaudeModelUsesNativeContract(modelInfo) && ClaudeSupportsAdaptiveThinking(modelInfo)) {
 		config = convertAutoToMidRange(config, support, toFormat, model)
 		// The canonical mid-range level may not be present in a model's discrete
 		// level subset (for example, Levels=[low, high]). Clamp the generated

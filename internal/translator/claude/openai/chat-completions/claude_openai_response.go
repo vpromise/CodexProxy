@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
@@ -71,12 +70,9 @@ func (u *claudeUsageTokens) Merge(usage gjson.Result) {
 	if cacheReadInputTokens := usage.Get("cache_read_input_tokens"); cacheReadInputTokens.Exists() {
 		u.CacheReadInputTokens = cacheReadInputTokens.Int()
 	}
-	if thinkingTokens := usage.Get("output_tokens_details.thinking_tokens"); thinkingTokens.Type == gjson.Number {
-		// Reject malformed counters without replacing the last valid stream value.
-		if value, err := strconv.ParseInt(thinkingTokens.Raw, 10, 64); err == nil && value >= 0 {
-			u.ThinkingTokens = value
-			u.HasThinkingTokens = true
-		}
+	if value, ok := translatorcommon.ClaudeThinkingTokens(usage); ok {
+		u.ThinkingTokens = value
+		u.HasThinkingTokens = true
 	}
 }
 

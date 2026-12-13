@@ -162,7 +162,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, true, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
-	if nativeAnthropic && UsesOfficialClaudeCatalog(auth) {
+	if from == to && auth != nil {
 		req = helps.BindClaudeCatalogModel(req, auth, baseModel)
 	}
 	controls := e.callerClaudeMessageControls(ctx, auth, req, opts, originalPayload, nativeAnthropic, false)

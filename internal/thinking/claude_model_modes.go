@@ -22,6 +22,16 @@ func ClaudeModelUsesNativeContract(modelInfo *registry.ModelInfo) bool {
 		(modelInfo.Type == "" || strings.EqualFold(modelInfo.Type, "claude"))
 }
 
+// ClaudeSupportsAdaptiveThinking requires both declarations from the selected
+// official catalog entry. A partial response must not enable a new mode.
+func ClaudeSupportsAdaptiveThinking(model *registry.ModelInfo) bool {
+	if model == nil {
+		return false
+	}
+	capability := gjson.GetBytes(model.OfficialClaudeModel, "capabilities.thinking")
+	return capability.Get("supported").Type == gjson.True && capability.Get("types.adaptive.supported").Type == gjson.True
+}
+
 // ValidateNativeClaudeModelRequest checks explicit Messages API options that
 // the canonical thinking pipeline or the executor might rewrite.
 func ValidateNativeClaudeModelRequest(body []byte, modelInfo *registry.ModelInfo, opts ClaudeNativeRequestOptions) error {

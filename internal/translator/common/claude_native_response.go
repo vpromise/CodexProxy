@@ -3,10 +3,22 @@ package common
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+// ClaudeThinkingTokens distinguishes a reported zero from a missing or malformed
+// counter. Only a valid cumulative value replaces an earlier stream sample.
+func ClaudeThinkingTokens(usage gjson.Result) (int64, bool) {
+	tokens := usage.Get("output_tokens_details.thinking_tokens")
+	if tokens.Type != gjson.Number {
+		return 0, false
+	}
+	value, err := strconv.ParseInt(tokens.Raw, 10, 64)
+	return value, err == nil && value >= 0
+}
 
 // ClaudeMessagesJSONToSSE adapts a native Messages response for the existing SSE
 // aggregators and returns its model. SSE and other payloads pass through unchanged.

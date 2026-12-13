@@ -20,7 +20,8 @@ func APIKeyModelIsCompat(req cliproxyexecutor.Request) bool {
 
 const claudeCatalogModelKey = "cliproxy.claude_catalog_model"
 
-// BindClaudeCatalogModel pins a verified OAuth snapshot to one attempt.
+// BindClaudeCatalogModel pins the selected account's model to this attempt.
+// A static model must not inherit a different account's official capabilities.
 // A retry on another account must not mutate the caller's shared metadata.
 func BindClaudeCatalogModel(req cliproxyexecutor.Request, auth *cliproxyauth.Auth, model string) cliproxyexecutor.Request {
 	reg := registry.GetGlobalRegistry()
@@ -28,7 +29,7 @@ func BindClaudeCatalogModel(req cliproxyexecutor.Request, auth *cliproxyauth.Aut
 	if prefix := strings.TrimSpace(auth.Prefix); info == nil && prefix != "" {
 		info = reg.GetModelInfoForClient(auth.ID, prefix+"/"+model)
 	}
-	if info == nil || len(info.OfficialClaudeModel) == 0 {
+	if info == nil {
 		return req
 	}
 	info.ID = model

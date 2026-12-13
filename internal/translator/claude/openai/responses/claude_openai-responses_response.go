@@ -135,6 +135,8 @@ type claudeResponsesReasoningItem struct {
 }
 
 type claudeResponsesUsageTokens struct {
+	ThinkingTokens           int64
+	HasThinkingTokens        bool
 	InputTokens              int64
 	OutputTokens             int64
 	CacheCreationInputTokens int64
@@ -176,6 +178,10 @@ func (u *claudeResponsesUsageTokens) Merge(usage gjson.Result) {
 		return
 	}
 	u.HasUsage = true
+	if value, ok := translatorcommon.ClaudeThinkingTokens(usage); ok {
+		u.ThinkingTokens = value
+		u.HasThinkingTokens = true
+	}
 	if inputTokens := usage.Get("input_tokens"); inputTokens.Exists() {
 		u.InputTokens = inputTokens.Int()
 	}
@@ -188,6 +194,13 @@ func (u *claudeResponsesUsageTokens) Merge(usage gjson.Result) {
 	if cacheReadInputTokens := usage.Get("cache_read_input_tokens"); cacheReadInputTokens.Exists() {
 		u.CacheReadInputTokens = cacheReadInputTokens.Int()
 	}
+}
+
+func (u claudeResponsesUsageTokens) reasoningTokens(summaryBytes int) int64 {
+	if u.HasThinkingTokens {
+		return u.ThinkingTokens
+	}
+	return int64(summaryBytes / 4)
 }
 
 func (u claudeResponsesUsageTokens) OpenAIResponsesUsage() (inputTokens, outputTokens, totalTokens, cachedTokens int64) {
@@ -1009,7 +1022,7 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 		for _, reasoning := range st.ReasoningItems {
 			reasoningLength += len(reasoning.Text)
 		}
-		reasoningTokens := int64(reasoningLength / 4)
+		reasoningTokens := st.Usage.reasoningTokens(reasoningLength)
 		usagePresent := st.Usage.HasUsage || reasoningTokens > 0
 		if usagePresent {
 			inputTokens, outputTokens, totalTokens, cachedTokens := st.Usage.OpenAIResponsesUsage()
@@ -1403,12 +1416,8 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, _ stri
 			reasoningLength += outputItem.text.Len()
 		}
 	}
-	if reasoningLength > 0 {
-		// Rough estimate similar to chat completions
-		reasoningTokens := int64(reasoningLength / 4)
-		if reasoningTokens > 0 {
-			out, _ = sjson.SetBytes(out, "usage.output_tokens_details.reasoning_tokens", reasoningTokens)
-		}
+	if tokens := usageTokens.reasoningTokens(reasoningLength); usageTokens.HasThinkingTokens || tokens > 0 {
+		out, _ = sjson.SetBytes(out, "usage.output_tokens_details.reasoning_tokens", tokens)
 	}
 
 	return out

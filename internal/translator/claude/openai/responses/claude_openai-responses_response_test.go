@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -1607,5 +1608,41 @@ func TestConvertClaudeResponseToOpenAIResponses_EmptyFunctionArgsConsistentOnTru
 	}
 	if got := incomplete.Get("response.output.0.arguments").String(); got != "" {
 		t.Fatalf("response.output.0.arguments = %q, want empty string", got)
+	}
+}
+
+func TestClaudeResponsesReasoningUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, delta string
+		want        int64
+	}{
+		{"sparse", "", 23},
+		{"cumulative", `,"output_tokens_details":{"thinking_tokens":31}`, 31},
+		{"explicit zero", `,"output_tokens_details":{"thinking_tokens":0}`, 0},
+		{"malformed", `,"output_tokens_details":{"thinking_tokens":1.5}`, 23},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chunks := [][]byte{
+				[]byte(`data: {"type":"message_start","message":{"id":"msg_test","usage":{"input_tokens":10,"output_tokens_details":{"thinking_tokens":23}}}}`),
+				[]byte(`data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`),
+				[]byte(`data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"some summary"}}`),
+				[]byte(`data: {"type":"content_block_stop","index":0}`),
+				[]byte(`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":50` + tc.delta + `}}`),
+				[]byte(`data: {"type":"message_stop"}`),
+			}
+			var stream gjson.Result
+			for _, out := range translateClaudeResponsesStreamThroughRegistry(chunks) {
+				if event, data := parseClaudeResponsesSSEEvent(t, out); event == "response.completed" {
+					stream = data.Get("response.usage")
+				}
+			}
+			raw := ConvertClaudeResponseToOpenAIResponsesNonStream(t.Context(), "", nil, nil, bytes.Join(chunks, []byte("\n")), nil)
+			for mode, usage := range map[string]gjson.Result{"stream": stream, "buffered": gjson.GetBytes(raw, "usage")} {
+				got := usage.Get("output_tokens_details.reasoning_tokens")
+				if !got.Exists() || got.Int() != tc.want || usage.Get("total_tokens").Int() != 60 {
+					t.Errorf("%s got %s want %d reasoning tokens within 60 total", mode, usage.Raw, tc.want)
+				}
+			}
+		})
 	}
 }
