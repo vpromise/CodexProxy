@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -380,62 +381,15 @@ func TestCachedClaudeStandardRoundTripperSeparatesCredentialAndEgress(t *testing
 }
 
 func TestClaudeStandardRoundTripperBindsLocalIP(t *testing.T) {
-	listener, errListen := net.Listen("tcp4", "127.0.0.1:0")
-	if errListen != nil {
-		t.Fatal(errListen)
-	}
-	defer listener.Close()
-
-	remoteAddress := make(chan string, 1)
-	go func() {
-		conn, errAccept := listener.Accept()
-		if errAccept != nil {
-			remoteAddress <- ""
-			return
-		}
-		remoteAddress <- conn.RemoteAddr().String()
-		_ = conn.Close()
-	}()
-
 	roundTripper := newClaudeStandardRoundTripper("direct", net.ParseIP("127.0.0.2"))
 	transport, ok := roundTripper.(*http.Transport)
 	if !ok || transport.DialContext == nil {
 		t.Fatalf("standard round tripper = %T, want transport with DialContext", roundTripper)
 	}
-	conn, errDial := transport.DialContext(t.Context(), "tcp4", listener.Addr().String())
-	if errDial != nil {
-		t.Fatal(errDial)
-	}
-	_ = conn.Close()
-	select {
-	case got := <-remoteAddress:
-		host, _, errSplit := net.SplitHostPort(got)
-		if errSplit != nil || host != "127.0.0.2" {
-			t.Fatalf("remote address = %q, want source 127.0.0.2", got)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("listener did not observe bound connection")
-	}
+	checkClaudeSourceBinding(t, transport)
 }
 
 func TestClaudeStandardRoundTripperHTTPSProxyKeepsBindAndProxyTLS(t *testing.T) {
-	listener, errListen := net.Listen("tcp4", "127.0.0.1:0")
-	if errListen != nil {
-		t.Fatal(errListen)
-	}
-	defer listener.Close()
-
-	remoteAddress := make(chan string, 1)
-	go func() {
-		conn, errAccept := listener.Accept()
-		if errAccept != nil {
-			remoteAddress <- ""
-			return
-		}
-		remoteAddress <- conn.RemoteAddr().String()
-		_ = conn.Close()
-	}()
-
 	roundTripper := newClaudeStandardRoundTripper("https://proxy.example.com:8443", net.ParseIP("127.0.0.2"))
 	transport, ok := roundTripper.(*http.Transport)
 	if !ok {
@@ -453,8 +407,50 @@ func TestClaudeStandardRoundTripperHTTPSProxyKeepsBindAndProxyTLS(t *testing.T) 
 		t.Fatalf("proxy = %v, error = %v", proxyURL, errProxy)
 	}
 
+	checkClaudeSourceBinding(t, transport)
+}
+
+func checkClaudeSourceBinding(t *testing.T, transport *http.Transport) {
+	t.Helper()
+	listener, errListen := net.Listen("tcp4", "127.0.0.1:0")
+	if errListen != nil {
+		t.Fatal(errListen)
+	}
+	defer func() {
+		if errClose := listener.Close(); errClose != nil {
+			t.Error(errClose)
+		}
+	}()
+
+	remoteAddress := make(chan string, 1)
+	go func() {
+		conn, errAccept := listener.Accept()
+		if errAccept != nil {
+			remoteAddress <- ""
+			return
+		}
+		remoteAddress <- conn.RemoteAddr().String()
+		_ = conn.Close()
+	}()
+
 	conn, errDial := transport.DialContext(t.Context(), "tcp4", listener.Addr().String())
 	if errDial != nil {
+		// Some hosts do not have a second loopback address. Verify the OS
+		// limitation independently and require the exact source bind failure:
+		// silently falling back to the default address is a routing bug.
+		var op *net.OpError
+		var sys *os.SyscallError
+		if errors.Is(errDial, syscall.EADDRNOTAVAIL) && errors.As(errDial, &op) && op.Source != nil && op.Source.String() == "127.0.0.2:0" &&
+			errors.As(errDial, &sys) && sys.Syscall == "bind" {
+			probe, errProbe := net.Listen("tcp4", "127.0.0.2:0")
+			if errors.Is(errProbe, syscall.EADDRNOTAVAIL) {
+				t.Log("verified fail-closed binding on a host without 127.0.0.2")
+				return
+			}
+			if probe != nil {
+				_ = probe.Close()
+			}
+		}
 		t.Fatal(errDial)
 	}
 	_ = conn.Close()
@@ -465,7 +461,7 @@ func TestClaudeStandardRoundTripperHTTPSProxyKeepsBindAndProxyTLS(t *testing.T) 
 			t.Fatalf("remote address = %q, want source 127.0.0.2", got)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("listener did not observe bound HTTPS proxy connection")
+		t.Fatal("listener did not observe bound connection")
 	}
 }
 
