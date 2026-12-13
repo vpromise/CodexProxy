@@ -77,34 +77,63 @@ func LimitClaudeCacheControls(original, body []byte) ([]byte, error) {
 			allowed[k] = append(allowed[k], block.Get("cache_control").Raw)
 		})
 	}
-	var editErr error
+	// Determine multiplicity before assigning any TTL. A deletion can shift
+	// every later occurrence of the same text, even if the first index survives.
+	type mark struct {
+		path, raw string
+		key       anchor
+		index     int
+	}
+	var marks []mark
+	seen := make(map[anchor]int)
 	WalkClaudeCacheBlocks(body, func(path, role string, block gjson.Result) {
-		if editErr != nil {
-			return
+		var k anchor
+		if len(allowed) != 0 {
+			k = key(path, role, block)
 		}
-		var want string
-		if len(allowed) > 0 {
-			k := key(path, role, block)
-			if entries := allowed[k]; len(entries) > 0 {
-				want, allowed[k] = entries[0], entries[1:]
+		index := seen[k]
+		seen[k]++
+		if current := block.Get("cache_control"); current.Exists() {
+			if path != "" {
+				path += "."
 			}
-		}
-		current := block.Get("cache_control")
-		if !current.Exists() || current.Raw == want {
-			return
-		}
-		if path != "" {
-			path += "."
-		}
-		path += "cache_control"
-		if want == "" {
-			body, editErr = sjson.DeleteBytes(body, path)
-		} else {
-			body, editErr = sjson.SetRawBytes(body, path, []byte(want))
+			marks = append(marks, mark{path + "cache_control", current.Raw, k, index})
 		}
 	})
-	if editErr != nil {
-		return nil, cliproxyauth.NewRequestScopedError("cannot preserve caller cache settings", http.StatusInternalServerError)
+	// When duplicates disappear, retain only exact surviving caller marks,
+	// at most as often as they appeared. Added duplicates are ambiguous.
+	remaining := make(map[anchor]map[string]int)
+	for _, m := range marks {
+		entries := allowed[m.key]
+		var want string
+		switch {
+		case seen[m.key] == len(entries):
+			want = entries[m.index]
+		case seen[m.key] < len(entries):
+			if remaining[m.key] == nil {
+				counts := make(map[string]int)
+				for _, entry := range entries {
+					counts[entry]++
+				}
+				remaining[m.key] = counts
+			}
+			if remaining[m.key][m.raw] > 0 {
+				remaining[m.key][m.raw]--
+				want = m.raw
+			}
+		}
+		if m.raw == want {
+			continue
+		}
+		var editErr error
+		if want == "" {
+			body, editErr = sjson.DeleteBytes(body, m.path)
+		} else {
+			body, editErr = sjson.SetRawBytes(body, m.path, []byte(want))
+		}
+		if editErr != nil {
+			return nil, cliproxyauth.NewRequestScopedError("cannot preserve caller cache settings", http.StatusInternalServerError)
+		}
 	}
 	return body, nil
 }

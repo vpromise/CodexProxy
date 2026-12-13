@@ -175,7 +175,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	// Use streaming translation to preserve function calling, except for claude.
 	stream := from != to
-	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.toolSchemaNormalizationTarget(nativeWire))
+	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.toolSchemaNormalizationTarget(nativeWire || callerCache))
 	if errTranslate != nil {
 		return cliproxyexecutor.Response{}, errTranslate
 	}

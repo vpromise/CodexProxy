@@ -17,26 +17,33 @@ import (
 
 func TestClaudeNativeMessagesPreserveCallerToolSchema(t *testing.T) {
 	const model = "claude-sonnet-4-6"
-	const schema = `{"name":"sleep","input_schema":{"type":"object","properties":{"duration_ms":{"type":"number"}}}}`
+	const schema = `{"name":"sleep","input_schema":{"type":"object","properties":{"duration_ms":{"type":"number"}}},"cache_control":{"type":"ephemeral","ttl":"5m"}}`
 	req := cliproxyexecutor.Request{
 		Model: model, Payload: []byte(`{"model":"` + model + `","max_tokens":128,"messages":[{"role":"user","content":"hello"}],"tools":[` + schema + `]}`),
 	}
 	headers := http.Header{"User-Agent": {"codex-tui/1"}}
-	auth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "test-key", "cloak_mode": "never"}}
+	defaultAuth := &cliproxyauth.Auth{Attributes: map[string]string{"api_key": "test-key", "cloak_mode": "never"}}
 	for _, tc := range []struct {
 		name, wantType string
 		native         bool
 	}{
 		{"native", "number", true},
 		{"legacy", "integer", false},
+		{"caller-cache", "number", false},
 	} {
 		cfg := &config.Config{}
 		cfg.ClaudeCode.NativeAPICompatibility = tc.native
-		executor := NewClaudeExecutor(cfg)
+		defaultExecutor := NewClaudeExecutor(cfg)
 		for _, path := range []string{"execute", "stream", "count"} {
 			t.Run(tc.name+"/"+path, func(t *testing.T) {
 				upstream := &midSystemUpstream{}
 				ctx := upstream.context(t, headers)
+				executor, auth := defaultExecutor, defaultAuth
+				if tc.name == "caller-cache" {
+					var allow func(context.Context) context.Context
+					executor, auth, allow = claudeOAuthPoolFixture(t, false, true)
+					ctx = allow(ctx)
+				}
 				opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Headers: headers}
 				var err error
 				switch path {
@@ -63,6 +70,9 @@ func TestClaudeNativeMessagesPreserveCallerToolSchema(t *testing.T) {
 				}
 				if got := gjson.GetBytes(upstream.body, "tools.0.input_schema.properties.duration_ms.type").String(); got != tc.wantType {
 					t.Errorf("upstream duration_ms type = %q, want %q", got, tc.wantType)
+				}
+				if tc.name == "caller-cache" && gjson.GetBytes(upstream.body, "tools.0.cache_control.ttl").String() != "5m" {
+					t.Error("caller tool cache control was dropped")
 				}
 			})
 		}

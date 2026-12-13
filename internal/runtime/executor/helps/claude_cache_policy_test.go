@@ -26,3 +26,25 @@ func TestLimitClaudeCacheControlsTracksCallerBlocks(t *testing.T) {
 		t.Fatal("cache edit changed the wrong block")
 	}
 }
+
+func TestLimitClaudeCacheControlsChangedDuplicateCount(t *testing.T) {
+	const long = `{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"1h"}}`
+	const short = `{"type":"text","text":"x","cache_control":{"type":"ephemeral","ttl":"5m"}}`
+	const plain = `{"type":"text","text":"x"}`
+	wrap := func(content string) []byte {
+		return []byte(`{"messages":[{"role":"user","content":[` + content + `]}]}`)
+	}
+	for _, tc := range []struct{ name, original, converted, want string }{
+		{"deleted long", long + "," + short, short, short},
+		{"deleted short", long + "," + short, long, long},
+		{"added duplicate", long, short + "," + plain, plain + "," + plain},
+		{"ambiguous new ttl", short + "," + plain, long, plain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := LimitClaudeCacheControls(wrap(tc.original), wrap(tc.converted))
+			if err != nil || string(got) != string(wrap(tc.want)) {
+				t.Fatalf("got %s, err=%v", got, err)
+			}
+		})
+	}
+}

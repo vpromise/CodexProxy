@@ -291,8 +291,8 @@ func (e *ClaudeExecutor) prepareClaudeThreadBetas(ctx context.Context, request *
 
 func (e *ClaudeExecutor) Identifier() string { return "claude" }
 
-func (e *ClaudeExecutor) toolSchemaNormalizationTarget(nativeWire bool) string {
-	if nativeWire {
+func (e *ClaudeExecutor) toolSchemaNormalizationTarget(preserveSchema bool) string {
+	if preserveSchema {
 		return ""
 	}
 	return e.Identifier()
