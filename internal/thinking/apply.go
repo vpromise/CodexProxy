@@ -406,6 +406,12 @@ func extractSourceThinkingConfig(body []byte, provider string) ThinkingConfig {
 	return extractThinkingConfig(body, provider)
 }
 
+// OverridesThinking reports whether a suffix selects a canonical thinking
+// configuration. Empty or unrecognized parentheses do not own caller fields.
+func (suffix SuffixResult) OverridesThinking() bool {
+	return suffix.HasSuffix && hasThinkingConfig(parseSuffixToConfig(suffix.RawSuffix, "", suffix.ModelName))
+}
+
 // parseSuffixToConfig converts a raw suffix string to ThinkingConfig.
 //
 // Parsing priority:

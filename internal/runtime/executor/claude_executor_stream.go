@@ -62,11 +62,9 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	originalPayload := originalPayloadSource
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, false, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
-	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
 	customNative := e.customNativeMessages(ctx, auth, req, from, baseURL)
-	nativeWire := customNative || e.useNativeMessages(ctx, strictMessages, auth)
-	callerCache := strictMessages && !nativeWire && cliproxyauth.AccessScopeFromContext(ctx).CallerManagesClaudeCache(auth)
-	controls := callerClaudeMessageControls(originalPayload, strictMessages, nativeWire)
+	controls := e.callerClaudeMessageControls(ctx, auth, req, opts, originalPayload, nativeAnthropic, customNative)
+	strictMessages, nativeWire, callerCache := controls.strict, controls.nativeWire, controls.callerCache
 	singleUserTurn := strictMessages && callerClaudeSingleUserTurn(originalPayload)
 	callerSkippedCache := strictMessages && countCacheControls(originalPayload) == 0
 	blockCacheSingleTurn := singleUserTurn && !callerSkippedCache && !gjson.GetBytes(originalPayload, "cache_control").Exists()
@@ -107,8 +105,8 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 
 	// Native Messages callers own their thinking controls. An explicit model
 	// suffix still requests canonical rendering.
-	if !nativeWire || claudeModelHasThinkingSuffix(req, opts) {
-		body, err = applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
+	if controls.shouldApplyThinking() {
+		body, err = applyClaudeRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
 		if err != nil {
 			return nil, err
 		}
@@ -258,13 +256,13 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	finalModel := gjson.GetBytes(body, "model").String()
 	usesNativeContract := nativeAnthropic && (nativeWire || helps.ClaudeModelUsesNativeContract(req, finalModel))
 	if usesNativeContract {
-		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
+		validation := claudeNativeValidationOptions(auth, incomingHeaders)
 		validation.Stream = true
 		if err := controls.validateNativeClaudeMessages(originalPayload, body, req, finalModel, validation, touchedPayloadPaths); err != nil {
 			return nil, err
 		}
 	}
-	if !customNative && (!usesNativeContract || cloaked) {
+	if !customNative && (!usesNativeContract || (cloaked && !controls.thinkingSuffix && !controls.zeroBudget)) {
 		body = disableThinkingIfToolChoiceForced(body)
 	}
 	body = reconcileClaudeCodeContextManagement(body, contextManagementState)

@@ -882,6 +882,7 @@ func TestCustomNativeClaudeLocalCountControls(t *testing.T) {
 		reject                      bool
 	}{
 		{name: "without output limit", model: "anthropic/claude-opus-5.5"},
+		{name: "suffix overrides unsupported manual mode", model: "claude-opus-5-5(high)", thinking: `{"type":"enabled","budget_tokens":1024}`},
 		{name: "configured private beta", model: "claude-opus-5-5", beta: "private-test-beta"},
 		{name: "unknown beta", model: "claude-opus-5-5", beta: "unknown-count-test", reject: true},
 		{name: "zero budget", model: "anthropic/claude-sonnet-4.6", thinking: `{"type":"enabled","budget_tokens":0}`, reject: true},
@@ -906,5 +907,75 @@ func TestCustomNativeClaudeLocalCountControls(t *testing.T) {
 				t.Fatalf("local count dispatched=%t, error=%v", up.called, err)
 			}
 		})
+	}
+}
+
+func TestClaudeThinkingSuffixPrecedence(t *testing.T) {
+	const zero = `,"thinking":{"type":"enabled","budget_tokens":0}`
+	for _, mode := range []string{"legacy", "caller-cache", "native"} {
+		ex, auth, allow := claudeOAuthPoolFixture(t, mode == "native", mode == "caller-cache")
+		for _, tc := range []struct {
+			model, controls, kind, budget, effort, display string
+		}{
+			{"claude-opus-5-5(high)", "", "adaptive", "", "high", ""},
+			{"claude-opus-5-5(high)", zero, "adaptive", "", "high", ""},
+			{"claude-opus-5-5(high)", `,"thinking":{"type":"enabled","budget_tokens":0,"display":"omitted"}`, "adaptive", "", "high", "omitted"},
+			{"claude-opus-4-6(1024)", zero, "enabled", "1024", "", ""},
+			{"claude-opus-4-6(auto)", zero, "enabled", "32767", "", ""},
+			{"claude-haiku-5-5(0)", zero, "disabled", "", "", ""},
+			{"claude-sonnet-5-5(none)", `,"thinking":{"type":"adaptive"},"output_config":{"effort":"max"}`, "between_tools", "", "", ""},
+			{"claude-sonnet-5-5(none)", `,"thinking":{"type":"adaptive"},"output_config":{"effort":"low"}`, "between_tools", "", "low", ""},
+			{"claude-haiku-5-5(high)", `,"tools":[{"name":"read","input_schema":{"type":"object"}}],"tool_choice":{"type":"any"}`, "adaptive", "", "high", ""},
+			{"claude-opus-5-5", zero, "enabled", "0", "", ""},
+			{"claude-opus-5-5(unknown)", zero, "enabled", "0", "", ""},
+			{"claude-opus-4-6(1024)", `,"tools":[{"name":"read","input_schema":{"type":"object"}}],"tool_choice":{"type":"any"}`, "reject", "", "", ""},
+			{"claude-opus-4-6(none)", `,"thinking":{"type":"adaptive","block_binding":"none"}`, "reject", "", "", ""},
+		} {
+			for _, path := range []string{"execute", "stream", "count"} {
+				t.Run(mode+"/"+tc.model+"/"+path, func(t *testing.T) {
+					up := &midSystemUpstream{}
+					req := cliproxyexecutor.Request{Model: tc.model, Payload: []byte(`{"model":"` + tc.model + `","messages":[{"role":"user","content":"hello"}],"max_tokens":32768` + tc.controls + `}`)}
+					err := runFinalThinkingExecutor(path, ex, allow(up.context(t, nil)), auth, req)
+					if tc.kind == "reject" {
+						assertFinalThinkingRequestError(t, err, up.called)
+						return
+					}
+					if err != nil || !up.called {
+						t.Fatalf("dispatch=%v err=%v", up.called, err)
+					}
+					for field, want := range map[string]string{"thinking.type": tc.kind, "thinking.budget_tokens": tc.budget, "output_config.effort": tc.effort, "thinking.display": tc.display} {
+						if got := gjson.GetBytes(up.body, field); got.String() != want || (want == "" && got.Exists()) {
+							t.Errorf("%s=%q, want %q", field, got.Raw, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestClaudeThinkingZeroBudgetWithPayloadRule(t *testing.T) {
+	for _, path := range []string{"execute", "stream"} {
+		t.Run(path, func(t *testing.T) {
+			ex, auth, allow := claudeOAuthPoolFixture(t, false, true)
+			ex.cfg.Payload.Override = []config.PayloadRule{{Models: []config.PayloadModelRule{{Name: "*"}}, Params: map[string]any{"thinking": map[string]any{"type": "adaptive"}}}}
+			req := cliproxyexecutor.Request{Model: "claude-opus-5-5", Payload: []byte(`{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hello"}],"max_tokens":2048,"thinking":{"type":"enabled","budget_tokens":0}}`)}
+			up := &midSystemUpstream{}
+			err := runFinalThinkingExecutor(path, ex, allow(up.context(t, nil)), auth, req)
+			if err != nil || gjson.GetBytes(up.body, "thinking.type").String() != "adaptive" || gjson.GetBytes(up.body, "thinking.budget_tokens").Exists() {
+				t.Fatalf("rule lost, thinking=%s err=%v", gjson.GetBytes(up.body, "thinking"), err)
+			}
+		})
+	}
+}
+
+func TestClaudeThinkingRequestedAliasSuffix(t *testing.T) {
+	ex, auth, allow := claudeOAuthPoolFixture(t, false, true)
+	req := cliproxyexecutor.Request{Model: "claude-opus-5-5(low)", Payload: []byte(`{"model":"alias(high)","max_tokens":2048,"messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":0}}`)}
+	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Metadata: map[string]any{cliproxyexecutor.RequestedModelMetadataKey: "alias(high)"}}
+	up := &midSystemUpstream{}
+	_, err := ex.Execute(allow(up.context(t, nil)), auth, req, opts)
+	if err != nil || gjson.GetBytes(up.body, "thinking.type").String() != "adaptive" || gjson.GetBytes(up.body, "output_config.effort").String() != "high" || gjson.GetBytes(up.body, "thinking.budget_tokens").Exists() {
+		t.Fatalf("alias suffix lost, thinking=%s effort=%s err=%v", gjson.GetBytes(up.body, "thinking"), gjson.GetBytes(up.body, "output_config.effort"), err)
 	}
 }

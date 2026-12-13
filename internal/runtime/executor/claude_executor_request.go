@@ -81,7 +81,11 @@ const (
 )
 
 func claudeModelHasThinkingSuffix(req cliproxyexecutor.Request, opts cliproxyexecutor.Options) bool {
-	return thinking.ParseSuffix(helps.PayloadRequestedModel(opts, req.Model)).HasSuffix || thinking.ParseSuffix(req.Model).HasSuffix
+	suffix := thinking.ParseSuffix(helps.PayloadRequestedModel(opts, req.Model))
+	if !suffix.HasSuffix {
+		suffix = thinking.ParseSuffix(req.Model)
+	}
+	return suffix.OverridesThinking()
 }
 
 // applyClaudeRequestThinking always runs the canonical validation pipeline.
@@ -104,7 +108,7 @@ func applyClaudeRequestThinking(body []byte, req cliproxyexecutor.Request, opts 
 	return normalized, err
 }
 
-func claudeNativeValidationOptions(req cliproxyexecutor.Request, opts cliproxyexecutor.Options, auth *cliproxyauth.Auth, incomingHeaders http.Header) thinking.ClaudeNativeRequestOptions {
+func claudeNativeValidationOptions(auth *cliproxyauth.Auth, incomingHeaders http.Header) thinking.ClaudeNativeRequestOptions {
 	version := strings.TrimSpace(incomingHeaders.Get("Anthropic-Version"))
 	if auth != nil {
 		for key := range auth.Attributes {
@@ -120,8 +124,7 @@ func claudeNativeValidationOptions(req cliproxyexecutor.Request, opts cliproxyex
 		}
 	}
 	return thinking.ClaudeNativeRequestOptions{
-		APIVersion:         version,
-		ThinkingOverridden: claudeModelHasThinkingSuffix(req, opts),
+		APIVersion: version,
 	}
 }
 
@@ -136,26 +139,32 @@ var claudeMessagesTrackedPayloadPaths = append(
 	claudeNativeValidationFields...,
 )
 
-// These caller values must reach Anthropic unchanged. The compatibility
-// pipeline can generate a token limit or interpret a zero budget as "off".
+// Resolve the same caller policy for Messages, streaming and count_tokens.
 type claudeMessageControls struct {
-	nativeWire       bool
-	missingMaxTokens bool
-	zeroBudget       gjson.Result
+	strict, nativeWire, callerCache              bool
+	thinkingSuffix, zeroBudget, missingMaxTokens bool
 }
 
-func callerClaudeMessageControls(payload []byte, strict, nativeWire bool) claudeMessageControls {
-	var controls claudeMessageControls
-	if !strict || !gjson.ParseBytes(payload).IsObject() {
-		return controls
+func (e *ClaudeExecutor) callerClaudeMessageControls(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, payload []byte, nativeAnthropic, customNative bool) claudeMessageControls {
+	strict := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
+	nativeWire := customNative || e.useNativeMessages(ctx, strict, auth)
+	controls := claudeMessageControls{
+		strict:         strict,
+		nativeWire:     nativeWire,
+		callerCache:    strict && !nativeWire && cliproxyauth.AccessScopeFromContext(ctx).CallerManagesClaudeCache(auth),
+		thinkingSuffix: claudeModelHasThinkingSuffix(req, opts),
 	}
-	controls.nativeWire = nativeWire
-	controls.missingMaxTokens = !gjson.GetBytes(payload, "max_tokens").Exists()
-	thinking := gjson.GetBytes(payload, "thinking")
-	if isClaudeZeroManualBudget(thinking) {
-		controls.zeroBudget = thinking
+	if strict && gjson.ParseBytes(payload).IsObject() {
+		controls.missingMaxTokens = !gjson.GetBytes(payload, "max_tokens").Exists()
+		controls.zeroBudget = !controls.thinkingSuffix && isClaudeZeroManualBudget(gjson.GetBytes(payload, "thinking"))
 	}
 	return controls
+}
+
+// Leave an explicit zero on the wire for upstream validation. Removing and
+// restoring the whole object after rendering would overwrite suffixes and rules.
+func (controls claudeMessageControls) shouldApplyThinking() bool {
+	return controls.thinkingSuffix || (!controls.nativeWire && !controls.zeroBudget)
 }
 
 func isClaudeZeroManualBudget(thinking gjson.Result) bool {
@@ -164,7 +173,7 @@ func isClaudeZeroManualBudget(thinking gjson.Result) bool {
 }
 
 func (controls claudeMessageControls) forLocalValidation(body []byte) []byte {
-	if controls.zeroBudget.Exists() && (!controls.nativeWire || isClaudeZeroManualBudget(gjson.GetBytes(body, "thinking"))) {
+	if controls.zeroBudget && isClaudeZeroManualBudget(gjson.GetBytes(body, "thinking")) {
 		body, _ = sjson.DeleteBytes(body, "thinking")
 	}
 	return body
@@ -173,11 +182,6 @@ func (controls claudeMessageControls) forLocalValidation(body []byte) []byte {
 func (controls claudeMessageControls) restoreForUpstream(body []byte) []byte {
 	if controls.missingMaxTokens {
 		body, _ = sjson.DeleteBytes(body, "max_tokens")
-	}
-	// Native requests already carry the caller's budget unless a model suffix
-	// or payload rule has explicitly replaced it.
-	if !controls.nativeWire && controls.zeroBudget.Exists() {
-		body, _ = sjson.SetRawBytes(body, "thinking", []byte(controls.zeroBudget.Raw))
 	}
 	return body
 }
@@ -278,14 +282,12 @@ func (claudeMessagesBetaError) IsRequestScoped() bool { return true }
 
 func (controls claudeMessageControls) validateNativeClaudeMessages(original, rendered []byte, req cliproxyexecutor.Request, model string, options thinking.ClaudeNativeRequestOptions, touched map[string]bool) error {
 	original = controls.forLocalValidation(original)
-	if controls.nativeWire {
-		rendered = controls.forLocalValidation(rendered)
-	}
+	rendered = controls.forLocalValidation(rendered)
 	// Retain caller controls removed during rendering, and use the rendered
 	// value wherever a suffix or an applied payload rule owns the field.
-	if options.ThinkingOverridden {
+	if controls.thinkingSuffix {
 		original = useRenderedClaudeValidationField(original, rendered, "thinking")
-		options.ThinkingOverridden = false
+		original = useRenderedClaudeValidationField(original, rendered, "output_config.effort")
 	}
 	for _, field := range claudeNativeValidationFields {
 		if touched[field] {

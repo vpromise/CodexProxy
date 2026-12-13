@@ -51,15 +51,19 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 		if err := helps.ValidateNativeClaudePrompt(true, original, body); err != nil {
 			return cliproxyexecutor.Response{}, err
 		}
+	}
+	if !customNative || claudeModelHasThinkingSuffix(req, opts) {
+		var errThinking error
+		body, errThinking = applyClaudeRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier(), false)
+		if errThinking != nil {
+			return cliproxyexecutor.Response{}, errThinking
+		}
+	}
+	if customNative {
 		if err := helps.ValidateCustomClaudeTokenCount(e.upstreamModel(baseModel), body, resolveIncomingClaudeHeaders(ctx, opts.Headers), auth.Attributes); err != nil {
 			return cliproxyexecutor.Response{}, err
 		}
 	} else {
-		var errThinking error
-		body, errThinking = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
-		if errThinking != nil {
-			return cliproxyexecutor.Response{}, errThinking
-		}
 		if rebuildMidSystemMessageEnabled(e.cfg, auth) {
 			body = rebuildMidSystemMessagesToTopLevel(body)
 		}
@@ -158,20 +162,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	incomingHeaders, claudeCodeDetection := detectIncomingClaudeCodeRequest(ctx, opts.Headers, originalPayload, true, e.cfg)
 	nativeAnthropic := from == to && isAnthropicUpstreamBase(baseURL)
-	strictMessages := nativeAnthropic && !helps.APIKeyModelIsCompat(req)
-	nativeWire := e.useNativeMessages(ctx, strictMessages, auth)
-	callerCache := strictMessages && !nativeWire && cliproxyauth.AccessScopeFromContext(ctx).CallerManagesClaudeCache(auth)
-	// Budget normalization can synthesize a generation limit. Keep it out of
-	// count_tokens even when full request body preservation is disabled.
-	controls := callerClaudeMessageControls(originalPayload, strictMessages, nativeWire)
+	controls := e.callerClaudeMessageControls(ctx, auth, req, opts, originalPayload, nativeAnthropic, false)
+	nativeWire, callerCache := controls.nativeWire, controls.callerCache
 	usesNativeContract := nativeAnthropic && helps.ClaudeModelUsesNativeContract(req, upstreamModel)
-	if usesNativeContract {
-		validation := claudeNativeValidationOptions(req, opts, auth, incomingHeaders)
-		validation.CountTokens = true
-		if err := helps.ValidateNativeClaudeRequest(controls.forLocalValidation(originalPayload), req, upstreamModel, validation); err != nil {
-			return cliproxyexecutor.Response{}, err
-		}
-	}
 	confirmedClaudeCode := claudeCodeDetection.Confirmed
 	claudeSessionID := ""
 	if fp.ProfileClaudeCodeCLI {
@@ -191,11 +184,18 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 		return cliproxyexecutor.Response{}, errPrompt
 	}
 	nativeThinkingWire := bytes.Clone(body)
-	if !nativeWire || claudeModelHasThinkingSuffix(req, opts) {
+	if controls.shouldApplyThinking() {
 		var errThinking error
-		body, errThinking = applyClaudeRequestThinking(controls.forLocalValidation(body), req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
+		body, errThinking = applyClaudeRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier(), nativeAnthropic)
 		if errThinking != nil {
 			return cliproxyexecutor.Response{}, errThinking
+		}
+	}
+	if usesNativeContract {
+		validation := claudeNativeValidationOptions(auth, incomingHeaders)
+		validation.CountTokens = true
+		if errValidate := controls.validateNativeClaudeMessages(originalPayload, body, req, upstreamModel, validation, nil); errValidate != nil {
+			return cliproxyexecutor.Response{}, errValidate
 		}
 	}
 	if nativeWire {

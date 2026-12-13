@@ -11,10 +11,9 @@ import (
 
 // ClaudeNativeRequestOptions describes the effective Messages request contract.
 type ClaudeNativeRequestOptions struct {
-	APIVersion         string
-	Stream             bool
-	CountTokens        bool
-	ThinkingOverridden bool
+	APIVersion  string
+	Stream      bool
+	CountTokens bool
 }
 
 // ClaudeModelUsesNativeContract excludes explicitly compatible and user-defined models.
@@ -32,23 +31,20 @@ func ValidateNativeClaudeModelRequest(body []byte, modelInfo *registry.ModelInfo
 	invalid := func(message string) error {
 		return NewThinkingErrorWithModel(ErrInvalidThinkingConfig, message, modelInfo.ID)
 	}
-	mode := ""
-	if !opts.ThinkingOverridden {
-		if err := ValidateClaudeModelRequest(body, modelInfo); err != nil {
-			return err
+	if err := ValidateClaudeModelRequest(body, modelInfo); err != nil {
+		return err
+	}
+	mode := gjson.GetBytes(body, "thinking.type").String()
+	switch mode {
+	case "auto":
+		return invalid("thinking.type auto is not supported; use adaptive thinking")
+	case "adaptive":
+		if gjson.GetBytes(body, "thinking.budget_tokens").Exists() {
+			return invalid("adaptive thinking does not accept budget_tokens")
 		}
-		mode = gjson.GetBytes(body, "thinking.type").String()
-		switch mode {
-		case "auto":
-			return invalid("thinking.type auto is not supported; use adaptive thinking")
-		case "adaptive":
-			if gjson.GetBytes(body, "thinking.budget_tokens").Exists() {
-				return invalid("adaptive thinking does not accept budget_tokens")
-			}
-		case "disabled", "between_tools":
-			if gjson.GetBytes(body, "thinking.block_binding").Exists() {
-				return invalid("thinking.block_binding requires adaptive thinking")
-			}
+	case "disabled", "between_tools":
+		if gjson.GetBytes(body, "thinking.block_binding").Exists() {
+			return invalid("thinking.block_binding requires adaptive thinking")
 		}
 	}
 	toolChoice := gjson.GetBytes(body, "tool_choice.type").String()
