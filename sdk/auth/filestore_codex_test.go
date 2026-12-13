@@ -151,3 +151,65 @@ func seedCodexFile(t *testing.T) (*FileTokenStore, string, *cliproxyauth.Auth) {
 	}
 	return store, path, record
 }
+
+func TestFileTokenStoreCodexConfigSaveChecksExistingSource(t *testing.T) {
+	for _, tc := range []struct{ name, source string }{
+		{"empty", ""}, {"invalid", "{"}, {"array", "[]"}, {"null", "null"}, {"empty object", "{}"},
+		{"provider replaced", `{"type":"claude","refresh_token":"fixture-seed"}`},
+		{"newer credentials", `{"type":"codex","refresh_token":"fixture-newer"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, path, record := seedCodexFile(t)
+			record.Disabled = true
+			if err := os.WriteFile(path, []byte(tc.source), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Save(t.Context(), record); err == nil {
+				t.Error("stale configuration write reported success")
+			}
+			if raw, err := os.ReadFile(path); err != nil || string(raw) != tc.source {
+				t.Fatalf("source changed, read error %v", err)
+			}
+		})
+	}
+}
+
+func TestFileTokenStoreCodexConfigSaveRetainsCredential(t *testing.T) {
+	store, path, record := seedCodexFile(t)
+	record.Disabled = true
+	record.Metadata["note"] = "edited"
+	if _, err := store.Save(t.Context(), record); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved map[string]any
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["disabled"] != true || saved["refresh_token"] != "fixture-seed" || saved["note"] != "edited" {
+		t.Fatal("missing credential or setting")
+	}
+}
+
+func TestFileTokenStoreCodexExplicitReplacement(t *testing.T) {
+	store, _, record := seedCodexFile(t)
+	m := cliproxyauth.NewManager(store, nil, nil)
+	if err := m.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	updated, ok := m.GetByID(record.ID)
+	if !ok {
+		t.Fatal("missing credential")
+	}
+	updated.Metadata["refresh_token"] = "fixture-replacement"
+	if _, err := m.Update(t.Context(), updated); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.List(t.Context())
+	if err != nil || len(got) != 1 || got[0].Metadata["refresh_token"] != "fixture-replacement" {
+		t.Fatalf("replacement not persisted: %v", err)
+	}
+}

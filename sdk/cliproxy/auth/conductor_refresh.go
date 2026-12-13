@@ -490,7 +490,19 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
 		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
 		return auth, false
 	}
+	if codexAccessNotReplaced(auth, refreshed) {
+		return auth, false
+	}
 	return refreshed, true
+}
+
+// Renewing a grant alone does not make a rejected access token usable again.
+func codexAccessNotReplaced(base, updated *Auth) bool {
+	if !base.IsCodexOAuth() {
+		return false
+	}
+	token := authAccessToken(updated)
+	return token == "" || token == authAccessToken(base)
 }
 
 func (m *Manager) refreshAuth(ctx context.Context, id string) {
@@ -634,16 +646,20 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 	if updated.Runtime == nil {
 		updated.Runtime = auth.Runtime
 	}
-	updated.LastRefreshedAt = now
 	updated.NextRefreshAfter = time.Time{}
-	updated.LastError = nil
-	updated.StatusMessage = ""
-	updated.Unavailable = false
-	if updated.Status == StatusError || updated.Status == "" {
-		updated.Status = StatusActive
-	}
 	updated.UpdatedAt = now
-	_ = clearUnauthorizedModelStates(updated, now)
+	if !codexAccessNotReplaced(base, updated) {
+		updated.LastRefreshedAt = now
+		updated.LastError = nil
+		updated.StatusMessage = ""
+		updated.Unavailable = false
+		if updated.Status == StatusError || updated.Status == "" {
+			updated.Status = StatusActive
+		}
+		_ = clearUnauthorizedModelStates(updated, now)
+	} else if CredentialsChanged(base, updated) {
+		updated.LastRefreshedAt = now
+	}
 	if m.shouldRefresh(updated, now) {
 		updated.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
 	}

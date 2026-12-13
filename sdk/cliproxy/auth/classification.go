@@ -45,6 +45,18 @@ func (a *Auth) AuthKind() string {
 	return ""
 }
 
+// IsCodexOAuth also recognizes metadata records reloaded without a provider field.
+func (a *Auth) IsCodexOAuth() bool {
+	if a == nil {
+		return false
+	}
+	provider := strings.TrimSpace(a.Provider)
+	if provider == "" {
+		provider = authMetadataString(a, "type")
+	}
+	return strings.EqualFold(provider, "codex") && a.AuthKind() == AuthKindOAuth
+}
+
 // AuthSourceKind returns where the Auth entry came from at runtime.
 func (a *Auth) AuthSourceKind() string {
 	if a == nil {

@@ -3346,3 +3346,41 @@ func TestCodexWebsockets_SendErrorLogsSessionObject(t *testing.T) {
 		t.Fatalf("expected reason=send_error in log output, got: %s", logOutput)
 	}
 }
+
+func TestCodexAutoExecutorWebsocketPermissionKeepsDownstreamHTTP(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) || r.Method != http.MethodPost {
+			t.Errorf("unexpected transport %s upgrade=%s", r.Method, r.Header.Get("Upgrade"))
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp_http","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`+"\n\n")
+	}))
+	defer server.Close()
+	executor := NewCodexAutoExecutor(&config.Config{})
+	auth := &cliproxyauth.Auth{ID: "http", Provider: "codex", Attributes: map[string]string{"api_key": "test", "base_url": server.URL, "websockets": "true"}}
+	req := cliproxyexecutor.Request{Model: "gpt-5.4", Payload: []byte(`{"model":"gpt-5.4","input":"hello"}`)}
+	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FromString("openai-response")}
+	resp, err := executor.Execute(t.Context(), auth, req, opts)
+	if err != nil || !bytes.Contains(resp.Payload, []byte("resp_http")) {
+		t.Fatalf("missing HTTP response: %v", err)
+	}
+	opts.Stream = true
+	result, err := executor.ExecuteStream(t.Context(), auth, req, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var output []byte
+	for chunk := range result.Chunks {
+		if chunk.Err != nil {
+			t.Fatal(chunk.Err)
+		}
+		output = append(output, chunk.Payload...)
+	}
+	if !bytes.Contains(output, []byte("resp_http")) || hits.Load() != 2 {
+		t.Fatalf("missing streamed response or duplicate requests, hits=%d", hits.Load())
+	}
+}

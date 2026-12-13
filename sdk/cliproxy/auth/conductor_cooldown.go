@@ -206,6 +206,7 @@ func (m *Manager) ApplyConfigWithCooldownStateStore(ctx context.Context, cfg *in
 		m.pendingCooldownStateStore = nil
 	}
 	m.cooldownStore = store
+	m.cooldownStoreRevision++
 	return true
 }
 
@@ -251,6 +252,7 @@ func (m *Manager) SwapCooldownStateStore(ctx context.Context, store CooldownStat
 		m.pendingCooldownStateStore = nil
 	}
 	m.cooldownStore = store
+	m.cooldownStoreRevision++
 	return true
 }
 
@@ -301,6 +303,7 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 	}
 	m.mu.RLock()
 	store := m.cooldownStore
+	storeRevision := m.cooldownStoreRevision
 	if store == nil {
 		m.mu.RUnlock()
 		return nil
@@ -324,24 +327,48 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 	authLevelRecords := make([]CooldownStateRecord, 0)
 	snapshotsByID := make(map[string]*Auth)
 
+	aliasesByID := make(map[string]map[string]string)
 	m.mu.Lock()
+	if storeRevision != m.cooldownStoreRevision {
+		m.mu.Unlock()
+		return nil
+	}
 	for _, record := range records {
+		id := strings.TrimSpace(record.AuthID)
+		auth := m.auths[id]
+		revision, existed := revisions[id]
+		// Load runs without the manager lock. A reset or re-registration
+		// invalidates the entire snapshot, including model-level records.
+		if !existed || auth == nil || revision.registration != auth.RegistrationEpoch || revision.availability != auth.availabilityEpoch {
+			continue
+		}
+		if provider := strings.TrimSpace(record.Provider); provider != "" && !strings.EqualFold(provider, strings.TrimSpace(auth.Provider)) {
+			continue
+		}
 		if strings.TrimSpace(record.Model) == "" {
 			authLevelRecords = append(authLevelRecords, record)
 			continue
 		}
-		if m.restoreCooldownRecordLocked(record, now, cooldownRestoreRevision{}) {
-			if auth := m.auths[strings.TrimSpace(record.AuthID)]; auth != nil {
-				snapshotsByID[auth.ID] = auth.Clone()
-			}
+		aliases, ok := aliasesByID[id]
+		if !ok {
+			aliases, _ = m.registeredCooldownRoutes(auth, registry.GetGlobalRegistry().GetModelsForClient(id))
+			aliasesByID[id] = aliases
+		}
+		if target := aliases[canonicalModelKey(record.Model)]; target != "" {
+			record.Model = target
+		}
+		if m.restoreCooldownRecordLocked(record, now, revision) {
+			snapshotsByID[id] = auth
 		}
 	}
 	for _, record := range authLevelRecords {
-		if m.restoreCooldownRecordLocked(record, now, revisions[strings.TrimSpace(record.AuthID)]) {
-			if auth := m.auths[strings.TrimSpace(record.AuthID)]; auth != nil {
-				snapshotsByID[auth.ID] = auth.Clone()
-			}
+		id := strings.TrimSpace(record.AuthID)
+		if m.restoreCooldownRecordLocked(record, now, revisions[id]) {
+			snapshotsByID[id] = m.auths[id]
 		}
+	}
+	for id, auth := range snapshotsByID {
+		snapshotsByID[id] = auth.Clone()
 	}
 	m.mu.Unlock()
 
@@ -351,7 +378,13 @@ func (m *Manager) RestoreCooldownStates(ctx context.Context) error {
 			m.scheduler.upsertAuth(snapshot)
 		}
 	}
-	m.persistCooldownStates(context.Background())
+	// A reload between publication and persistence may have installed
+	// another backend. Only reconcile the store that supplied these records.
+	m.configCooldownMu.Lock()
+	if storeRevision == m.cooldownStoreRevision {
+		m.persistCooldownStatesLocked(context.Background())
+	}
+	m.configCooldownMu.Unlock()
 	return nil
 }
 
@@ -398,6 +431,12 @@ func (m *Manager) restoreCooldownRecordLocked(record CooldownStateRecord, now ti
 	}
 
 	if model == "" {
+		// Preserve an equal or longer live account block and the observation
+		// needed to order subsequent successes. An aggregate from the model
+		// pass above does not carry an independent account observation.
+		if live := auth.accountCooldown; !live.observedAt.IsZero() && !live.deadline.Before(record.NextRetryAfter) && auth.NextRetryAfter.Equal(live.deadline) {
+			return false
+		}
 		auth.accountCooldown = accountCooldownObservation{unauthorized: accountUnauthorized}
 		auth.Unavailable = true
 		auth.Status = StatusError

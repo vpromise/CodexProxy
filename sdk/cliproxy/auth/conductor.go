@@ -133,6 +133,7 @@ func (NoopHook) OnResult(context.Context, Result) {}
 type Manager struct {
 	store                     Store
 	cooldownStore             CooldownStateStore
+	cooldownStoreRevision     uint64
 	pendingCooldownStateStore CooldownStateStore
 	executors                 map[string]ProviderExecutor
 	selector                  Selector

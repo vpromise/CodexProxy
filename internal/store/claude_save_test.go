@@ -18,7 +18,20 @@ func claudeMetadataRecord() *cliproxyauth.Auth {
 	return &cliproxyauth.Auth{ID: "claude.json", Metadata: map[string]any{"type": "claude", "access_token": "fixture-token"}}
 }
 
+func codexMetadataRecord() *cliproxyauth.Auth {
+	return &cliproxyauth.Auth{ID: "codex.json", Provider: "codex", Metadata: map[string]any{"type": "codex", "access_token": "fixture-token", "refresh_token": "fixture-refresh"}}
+}
+
+func TestObjectStoreRetriesCodexUploadFromMatchingSpool(t *testing.T) {
+	checkObjectStoreCredentialSave(t, codexMetadataRecord)
+}
+
 func TestObjectStoreRetriesClaudeUploadFromMatchingSpool(t *testing.T) {
+	checkObjectStoreCredentialSave(t, claudeMetadataRecord)
+}
+
+func checkObjectStoreCredentialSave(t *testing.T, record func() *cliproxyauth.Auth) {
+	t.Helper()
 	var uploads atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
@@ -42,10 +55,10 @@ func TestObjectStoreRetriesClaudeUploadFromMatchingSpool(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Save(t.Context(), claudeMetadataRecord()); err == nil {
+	if _, err = store.Save(t.Context(), record()); err == nil {
 		t.Fatal("failed upload reported success")
 	}
-	if _, err = store.Save(t.Context(), claudeMetadataRecord()); err != nil {
+	if _, err = store.Save(t.Context(), record()); err != nil {
 		t.Fatal(err)
 	}
 	if uploads.Load() != 2 {
@@ -53,7 +66,16 @@ func TestObjectStoreRetriesClaudeUploadFromMatchingSpool(t *testing.T) {
 	}
 }
 
+func TestPostgresRetriesCodexUpsertFromMatchingSpool(t *testing.T) {
+	checkPostgresCredentialSave(t, codexMetadataRecord)
+}
+
 func TestPostgresRetriesClaudeUpsertFromMatchingSpool(t *testing.T) {
+	checkPostgresCredentialSave(t, claudeMetadataRecord)
+}
+
+func checkPostgresCredentialSave(t *testing.T, record func() *cliproxyauth.Auth) {
+	t.Helper()
 	dsn := os.Getenv("CPA_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("set CPA_TEST_POSTGRES_DSN for the database integration test")
@@ -65,27 +87,36 @@ func TestPostgresRetriesClaudeUpsertFromMatchingSpool(t *testing.T) {
 	}
 	defer store.Close()
 	store.db.SetMaxOpenConns(1)
-	if _, err = store.Save(ctx, claudeMetadataRecord()); err == nil {
+	if _, err = store.Save(ctx, record()); err == nil {
 		t.Fatal("missing table reported success")
 	}
 	if _, err = store.db.ExecContext(ctx, `CREATE TEMP TABLE claude_retry_fixture (id text primary key, content jsonb, created_at timestamptz, updated_at timestamptz)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.Save(ctx, claudeMetadataRecord()); err != nil {
+	if _, err = store.Save(ctx, record()); err != nil {
 		t.Fatal(err)
 	}
 	var value string
-	if err = store.db.QueryRowContext(ctx, `SELECT content->>'access_token' FROM pg_temp.claude_retry_fixture WHERE id='claude.json'`).Scan(&value); err != nil || value != "fixture-token" {
+	if err = store.db.QueryRowContext(ctx, `SELECT content->>'access_token' FROM pg_temp.claude_retry_fixture WHERE id=$1`, record().ID).Scan(&value); err != nil || value != "fixture-token" {
 		t.Fatalf("remote record not restored: %v", err)
 	}
 }
 
+func TestGitStorePublishesReloadedCodexCredential(t *testing.T) {
+	checkGitStoreCredentialSave(t, codexMetadataRecord)
+}
+
 func TestGitStorePublishesReloadedClaudeCredential(t *testing.T) {
+	checkGitStoreCredentialSave(t, claudeMetadataRecord)
+}
+
+func checkGitStoreCredentialSave(t *testing.T, record func() *cliproxyauth.Auth) {
+	t.Helper()
 	root := t.TempDir()
 	remote := setupGitRemoteRepository(t, root, "master", testBranchSpec{name: "master", contents: "test\n"})
 	first := NewGitTokenStore(remote, "", "", "")
 	first.SetBaseDir(filepath.Join(root, "first", "auths"))
-	if _, err := first.Save(context.Background(), claudeMetadataRecord()); err != nil {
+	if _, err := first.Save(context.Background(), record()); err != nil {
 		t.Fatal(err)
 	}
 	second := NewGitTokenStore(remote, "", "", "")
@@ -94,8 +125,8 @@ func TestGitStorePublishesReloadedClaudeCredential(t *testing.T) {
 	if err := second.EnsureRepository(); err != nil {
 		t.Fatal(err)
 	}
-	record, err := os.ReadFile(filepath.Join(dir, "claude.json"))
-	if err != nil || !strings.Contains(string(record), "fixture-token") {
+	data, err := os.ReadFile(filepath.Join(dir, record().ID))
+	if err != nil || !strings.Contains(string(data), "fixture-token") {
 		t.Fatalf("remote clone missing credential: %v", err)
 	}
 }

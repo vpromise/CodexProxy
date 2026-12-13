@@ -233,6 +233,25 @@ func (h *Host) CompleteRequestExcept(ctx context.Context, completion pluginapi.R
 	}
 }
 
+// HasResponseInterceptors reports whether the current snapshot has a response consumer.
+func (h *Host) HasResponseInterceptors() bool {
+	return h.HasResponseInterceptorsExcept("")
+}
+
+// HasResponseInterceptorsExcept follows the same skip and fuse rules as InterceptResponseExcept.
+func (h *Host) HasResponseInterceptorsExcept(skipPluginID string) bool {
+	if h == nil {
+		return false
+	}
+	skipPluginID = strings.TrimSpace(skipPluginID)
+	for _, record := range h.activeRecords() {
+		if record.id != skipPluginID && record.plugin.Capabilities.ResponseInterceptor != nil && !h.isPluginFused(record.id) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Host) InterceptResponse(ctx context.Context, req pluginapi.ResponseInterceptRequest) pluginapi.ResponseInterceptResponse {
 	return h.InterceptResponseExcept(ctx, req, "")
 }

@@ -1532,3 +1532,57 @@ func TestHandlerWebSocketResponseObserverForwardsToPluginHost(t *testing.T) {
 		t.Fatal("RequestID is empty, want populated request ID")
 	}
 }
+
+type optionalResponseHost struct {
+	*handlerInterceptorTestHost
+	enabled bool
+}
+
+func (h *optionalResponseHost) HasResponseInterceptors() bool { return h.enabled }
+
+func TestResponseInterceptorInactiveAndReload(t *testing.T) {
+	payload := []byte("request")
+	body := []byte("response")
+	called := 0
+	host := &optionalResponseHost{handlerInterceptorTestHost: &handlerInterceptorTestHost{
+		interceptResponse: func(ctx context.Context, req pluginapi.ResponseInterceptRequest) pluginapi.ResponseInterceptResponse {
+			called++
+			req.OriginalRequest[0] = 'X'
+			req.RequestBody[0] = 'X'
+			req.Body[0] = 'X'
+			return pluginapi.ResponseInterceptResponse{Body: []byte("modified")}
+		},
+	}}
+	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
+	handler.SetPluginHost(host)
+	headers := http.Header{"Request-Id": {"req-test"}}
+	invoke := func() []byte {
+		got, outHeaders := handler.applyResponseInterceptors(t.Context(), "request-id", "claude", "model", "model", coreexecutor.Options{}, headers, headers, payload, payload, body, 200, "")
+		if outHeaders.Get("Request-Id") != "req-test" {
+			t.Fatal("lost protocol request ID")
+		}
+		return got
+	}
+	if got := invoke(); called != 0 || len(got) != len(body) || &got[0] != &body[0] {
+		t.Fatal("disabled host intercepted or copied response")
+	}
+	host.enabled = true
+	if got := invoke(); called != 1 || string(got) != "modified" || string(payload) != "request" || string(body) != "response" {
+		t.Fatal("reloaded host missed or mutated the response")
+	}
+	host.enabled = false
+	if got := invoke(); called != 1 || string(got) != "response" {
+		t.Fatal("stale interceptor after reload")
+	}
+}
+
+func BenchmarkResponseWithoutInterceptors(b *testing.B) {
+	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, nil)
+	handler.SetPluginHost(&optionalResponseHost{handlerInterceptorTestHost: &handlerInterceptorTestHost{}})
+	payload := make([]byte, 1<<20)
+	body := []byte("response")
+	b.ReportAllocs()
+	for b.Loop() {
+		handler.applyResponseInterceptors(b.Context(), "id", "claude", "model", "model", coreexecutor.Options{}, nil, nil, payload, payload, body, 200, "")
+	}
+}

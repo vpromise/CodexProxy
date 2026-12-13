@@ -141,11 +141,7 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 		if errMarshal != nil {
 			return "", fmt.Errorf("auth filestore: marshal metadata failed: %w", errMarshal)
 		}
-		provider := strings.TrimSpace(auth.Provider)
-		if provider == "" {
-			provider, _ = auth.Metadata["type"].(string)
-		}
-		codexOAuth := strings.EqualFold(strings.TrimSpace(provider), "codex") && auth.AuthKind() == cliproxyauth.AuthKindOAuth
+		codexOAuth := auth.IsCodexOAuth()
 		codexRefresh := codexOAuth && cliproxyauth.IsRefreshPersistence(ctx)
 		if localCodexRefresh {
 			savedPath, errRefresh := s.saveLocalCodexRefresh(ctx, auth.ID, path, raw)
@@ -153,6 +149,19 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 				setSavedFilePath(auth, savedPath)
 			}
 			return savedPath, errRefresh
+		}
+		if codexOAuth && !codexRefresh && auth.Attributes[cliproxyauth.AttributeSourceBackend] == cliproxyauth.AuthSourceFile {
+			version, previous, errRead := readCodexFileVersion(path)
+			if errRead != nil {
+				return "", fmt.Errorf("auth filestore: read existing Codex credential: %w", errRead)
+			}
+			if !cliproxyauth.MatchesCodexConfigSource(ctx, auth, previous) {
+				return "", fmt.Errorf("auth filestore: verify Codex config source: %w", fileperm.ErrCredentialFileChanged)
+			}
+			if !jsonEqual(previous, raw) {
+				replaced, errSave = fileperm.WritePrivateFileAtomicIfCurrent(path, raw, version.info)
+			}
+			break
 		}
 		existing, errRead := os.ReadFile(path)
 		if errRead != nil && !os.IsNotExist(errRead) {

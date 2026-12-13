@@ -185,3 +185,75 @@ func TestLifecycle_IndependentCooldownSurvivesRestartAndExplicitReset(t *testing
 		})
 	}
 }
+
+func TestCodexNoOpRefreshKeepsRejectedToken(t *testing.T) {
+	for _, model := range []string{"", "model"} {
+		t.Run("rejected/"+model, func(t *testing.T) {
+			ctx := t.Context()
+			m := NewManager(nil, nil, nil)
+			m.RegisterExecutor(&noForkAliasTestExecutor{id: "codex"})
+			id := t.Name()
+			last := time.Now().Add(-time.Hour)
+			base, err := m.Register(ctx, &Auth{ID: id, Provider: "codex", Status: StatusActive, LastRefreshedAt: last, Metadata: map[string]any{"access_token": "rejected"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.MarkResult(ctx, bindResultAuth(Result{AuthID: id, Provider: "codex", Model: model, Error: &Error{HTTPStatus: 401, Message: "unauthorized"}}, base))
+			before, _ := m.GetByID(id)
+			m.refreshAuth(ctx, id)
+			after, _ := m.GetByID(id)
+			if model != "" {
+				state := after.ModelStates[model]
+				if state == nil || !state.Unavailable || !state.NextRetryAfter.Equal(before.ModelStates[model].NextRetryAfter) || !isUnauthorizedState(state.LastError, state.StatusMessage) {
+					t.Error("no-op refresh cleared model rejection")
+				}
+			} else if !after.Unavailable || !after.NextRetryAfter.Equal(before.NextRetryAfter) || !isUnauthorizedState(after.LastError, after.StatusMessage) {
+				t.Error("no-op refresh cleared account rejection")
+			}
+			if !after.LastRefreshedAt.Equal(last) {
+				t.Error("no-op refresh advanced renewal time")
+			}
+		})
+	}
+}
+
+func TestCodexSameTokenDoesNotRetryUnauthorized(t *testing.T) {
+	m := NewManager(nil, nil, nil)
+	m.RegisterExecutor(&noForkAliasTestExecutor{id: "codex"})
+	auth, err := m.Register(t.Context(), &Auth{ID: t.Name(), Provider: "codex", Status: StatusActive, Metadata: map[string]any{"access_token": "rejected", "refresh_token": "unchanged"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, retry := m.tryRefreshAfterUnauthorized(t.Context(), auth, &Error{HTTPStatus: 401, Message: "unauthorized"}, false); retry {
+		t.Fatal("retried the rejected access token")
+	}
+}
+
+func TestCodexGrantOnlyRefreshRetainsRejectionUntilAccessChanges(t *testing.T) {
+	ctx := t.Context()
+	m := NewManager(nil, nil, nil)
+	base, err := m.Register(ctx, &Auth{ID: t.Name(), Provider: "codex", Status: StatusActive, Metadata: map[string]any{"access_token": "rejected", "refresh_token": "initial"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.MarkResult(ctx, bindResultAuth(Result{AuthID: base.ID, Provider: "codex", Model: "model", Error: &Error{HTTPStatus: 401, Message: "unauthorized"}}, base))
+	current, _ := m.GetByID(base.ID)
+	grant := current.Clone()
+	grant.Metadata["refresh_token"] = "rotated"
+	saved, err := m.UpdateRefreshedAuth(ctx, current, grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := saved.ModelStates["model"]; state == nil || !state.Unavailable || authRefreshToken(saved) != "rotated" {
+		t.Fatal("lost grant or cleared rejected token")
+	}
+	next := saved.Clone()
+	next.Metadata["access_token"] = "new"
+	active, err := m.UpdateRefreshedAuth(ctx, saved, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := active.ModelStates["model"]; state != nil && state.Unavailable {
+		t.Fatal("replacement access token remained blocked")
+	}
+}

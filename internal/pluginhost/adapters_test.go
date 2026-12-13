@@ -3582,3 +3582,17 @@ func (failingReadCloser) Read(p []byte) (int, error) {
 func (failingReadCloser) Close() error {
 	return nil
 }
+
+func TestResponseInterceptorDetector(t *testing.T) {
+	host := newHostWithRecords(
+		capabilityRecord{id: "origin", plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{ResponseInterceptor: responseInterceptorFunc{}}}},
+		capabilityRecord{id: "stream", plugin: pluginapi.Plugin{Capabilities: pluginapi.Capabilities{StreamChunkInterceptor: responseInterceptorFunc{}}}},
+	)
+	if !host.HasResponseInterceptors() || !host.HasResponseInterceptorsExcept("other") || host.HasResponseInterceptorsExcept(" origin ") {
+		t.Fatal("unexpected response interceptor presence")
+	}
+	host.fusePlugin("origin", "response", "test")
+	if host.HasResponseInterceptors() {
+		t.Fatal("fused plugin counted as active")
+	}
+}

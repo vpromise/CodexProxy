@@ -64,6 +64,39 @@ func MatchesLocalCodexRefreshSource(ctx context.Context, raw []byte) bool {
 	return digest == source.credential || digest == source.pendingCredential
 }
 
+type codexConfigSourceKey struct{}
+
+// Bind configuration edits, including initial pool identity enrollment, to
+// the version the manager actually edited. Watcher updates never write back.
+func withCodexConfigSource(ctx context.Context, current, next *Auth) context.Context {
+	path := localCodexAuthPath(current)
+	if path == "" || path != localCodexAuthPath(next) {
+		return ctx
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, codexConfigSourceKey{}, refreshPersistenceSource{path: path, credential: codexFileCredentialDigest(current)})
+}
+
+// MatchesCodexConfigSource rejects malformed records and external logins.
+// A manager edit may also match the version preceding the change.
+func MatchesCodexConfigSource(ctx context.Context, auth *Auth, raw []byte) bool {
+	previous := parseLocalCodexJSON(raw)
+	if previous == nil || auth == nil {
+		return false
+	}
+	digest := codexFileCredentialDigest(previous)
+	if digest == codexFileCredentialDigest(auth) {
+		return true
+	}
+	if ctx == nil {
+		return false
+	}
+	base, ok := ctx.Value(codexConfigSourceKey{}).(refreshPersistenceSource)
+	return ok && base.path != "" && base.path == localCodexAuthPath(auth) && base.credential == digest
+}
+
 // WithSkipPersist returns a derived context that disables persistence for Manager Update/Register calls.
 // It is intended for code paths that are reacting to file watcher events, where the file on disk is
 // already the source of truth and persisting again would create a write-back loop.

@@ -327,6 +327,13 @@ func TestWarnLogOnUpstreamFailure_NonStream(t *testing.T) {
 	}
 }
 
+type renewedAccessExecutor struct{ *mockCustomErrorExecutor }
+
+func (*renewedAccessExecutor) Refresh(_ context.Context, auth *Auth) (*Auth, error) {
+	auth.Metadata["access_token"] = "new-token"
+	return auth, nil
+}
+
 func TestWarnLogOnUpstreamFailure_401RefreshSuccess_DoesNotLogWarn(t *testing.T) {
 	previousCooldown := quotaCooldownDisabled.Load()
 	quotaCooldownDisabled.Store(false)
@@ -362,10 +369,13 @@ func TestWarnLogOnUpstreamFailure_401RefreshSuccess_DoesNotLogWarn(t *testing.T)
 			if callCount == 1 {
 				return cliproxyexecutor.Response{}, customStatusError{code: http.StatusUnauthorized, msg: "401 unauthorized"}
 			}
+			if authAccessToken(auth) != "new-token" {
+				t.Fatal("retry used the rejected credential")
+			}
 			return cliproxyexecutor.Response{Payload: []byte(`{"ok":true}`)}, nil
 		},
 	}
-	m.RegisterExecutor(exec)
+	m.RegisterExecutor(&renewedAccessExecutor{exec})
 
 	hook.Reset()
 

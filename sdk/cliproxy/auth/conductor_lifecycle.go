@@ -280,7 +280,7 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 		if mode == updateModeReplace {
 			preserveIncomingAuthCooldown(existing, auth, now)
 		}
-		if credentialsChanged {
+		if credentialsChanged && !(mode == updateModeRefresh && codexAccessNotReplaced(existing, auth)) {
 			cooldownStateChanged = clearUnauthorizedAuthState(auth, now)
 		}
 	}
@@ -295,6 +295,8 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 	persistCtx := ctx
 	if mode == updateModeRefresh {
 		persistCtx = withRefreshPersistence(ctx, existing, m.localCodexRefreshSaves[auth.ID])
+	} else if !shouldSkipPersist(ctx) {
+		persistCtx = withCodexConfigSource(ctx, existing, authClone)
 	}
 	if save := m.localCodexRefreshSaves[auth.ID]; save != nil {
 		if !save.matches(authClone) {

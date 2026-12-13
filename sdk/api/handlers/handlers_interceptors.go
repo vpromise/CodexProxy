@@ -361,6 +361,26 @@ func streamInterceptorsEnabled(host PluginInterceptorHost) bool {
 	return true
 }
 
+// Evaluate the current host on each response so plugin reloads take effect.
+// Only a skip-aware host can omit the originating plugin from this decision.
+func responseInterceptorsEnabled(host PluginInterceptorHost, skipPluginID string) bool {
+	if host == nil {
+		return false
+	}
+	if skipPluginID != "" {
+		if detector, ok := host.(interface {
+			pluginInterceptorSkipHost
+			HasResponseInterceptorsExcept(string) bool
+		}); ok {
+			return detector.HasResponseInterceptorsExcept(skipPluginID)
+		}
+	}
+	if detector, ok := host.(interface{ HasResponseInterceptors() bool }); ok {
+		return detector.HasResponseInterceptors()
+	}
+	return true
+}
+
 func requestInterceptorsEnabled(host PluginInterceptorHost) bool {
 	if host == nil {
 		return false
@@ -587,7 +607,7 @@ func (h *BaseAPIHandler) applyRequestInterceptorsAfterAuth(ctx context.Context, 
 
 func (h *BaseAPIHandler) applyResponseInterceptors(ctx context.Context, requestID, handlerType, normalizedModel, requestedModel string, opts coreexecutor.Options, rawResponseHeaders, responseHeaders http.Header, originalRequest, requestBody, body []byte, statusCode int, skipPluginID string) ([]byte, http.Header) {
 	host := h.interceptorHost()
-	if host == nil {
+	if !responseInterceptorsEnabled(host, skipPluginID) {
 		return body, responseHeaders
 	}
 	resp := interceptResponse(ctx, host, pluginapi.ResponseInterceptRequest{

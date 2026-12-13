@@ -166,6 +166,37 @@ func (m *Manager) RefreshSchedulerAll() {
 	}
 }
 
+// registeredCooldownRoutes only migrates a legacy alias when it cannot
+// also represent the execution target of another published route.
+func (m *Manager) registeredCooldownRoutes(auth *Auth, models []*registry.ModelInfo) (map[string]string, map[string]struct{}) {
+	targets := make(map[string]struct{}, len(models))
+	aliases := make(map[string]string)
+	for _, model := range models {
+		if model == nil {
+			continue
+		}
+		route := strings.TrimSpace(model.ID)
+		if route == "" {
+			continue
+		}
+		key := canonicalModelKey(route)
+		target := m.selectionModelKeyForAuth(auth, route)
+		if target == "" {
+			target = key
+		}
+		if target != "" {
+			targets[target] = struct{}{}
+		}
+		if key != "" && key != target {
+			aliases[key] = target
+		}
+	}
+	for target := range targets {
+		delete(aliases, target)
+	}
+	return aliases, targets
+}
+
 // ReconcileRegistryModelStates aligns per-model runtime state with the current
 // registry snapshot for one auth.
 //
@@ -208,44 +239,15 @@ func (m *Manager) ReconcileRegistryModelStates(ctx context.Context, authID strin
 			}
 			candidateChanged := normalizeModelStates(candidateAuth)
 
-			// Historical alias migration:
-			// Migrate legacy alias state strictly based on registered route keys from supportedModels.
-			// Two-phase safe migration:
-			// Phase 1: Collect authoritative target keys and route-to-target mappings.
-			if len(candidateAuth.ModelStates) > 0 && len(supportedModels) > 0 {
-				authoritativeTargets := make(map[string]bool, len(supportedModels))
-				routeToTarget := make(map[string]string, len(supportedModels))
+			aliases, supported := m.registeredCooldownRoutes(auth, supportedModels)
+			if len(candidateAuth.ModelStates) > 0 {
 				for _, sm := range supportedModels {
-					if sm == nil || strings.TrimSpace(sm.ID) == "" {
+					if sm == nil {
 						continue
 					}
 					routeID := strings.TrimSpace(sm.ID)
 					canonicalRoute := canonicalModelKey(routeID)
-					targetKey := m.selectionModelKeyForAuth(auth, routeID)
-					if targetKey == "" {
-						targetKey = canonicalRoute
-					}
-					if targetKey != "" {
-						authoritativeTargets[targetKey] = true
-					}
-					if canonicalRoute != "" {
-						routeToTarget[canonicalRoute] = targetKey
-					}
-				}
-
-				// Phase 2: For each registered routeKey, migrate legacy state to target ONLY if
-				// routeKey != target AND routeKey is not itself an authoritative target for any route.
-				for _, sm := range supportedModels {
-					if sm == nil || strings.TrimSpace(sm.ID) == "" {
-						continue
-					}
-					routeID := strings.TrimSpace(sm.ID)
-					canonicalRoute := canonicalModelKey(routeID)
-					targetKey := routeToTarget[canonicalRoute]
-					if targetKey == "" || canonicalRoute == "" {
-						continue
-					}
-					if canonicalRoute != targetKey && !authoritativeTargets[canonicalRoute] {
+					if targetKey := aliases[canonicalRoute]; targetKey != "" {
 						aliasKeys := []string{canonicalRoute}
 						if routeID != canonicalRoute {
 							aliasKeys = append(aliasKeys, routeID)
@@ -264,20 +266,6 @@ func (m *Manager) ReconcileRegistryModelStates(ctx context.Context, authID strin
 							}
 						}
 					}
-				}
-			}
-
-			supported := make(map[string]struct{}, len(supportedModels))
-			for _, model := range supportedModels {
-				if model == nil || strings.TrimSpace(model.ID) == "" {
-					continue
-				}
-				stateKey := m.selectionModelKeyForAuth(auth, model.ID)
-				if stateKey == "" {
-					stateKey = canonicalModelKey(model.ID)
-				}
-				if stateKey != "" {
-					supported[stateKey] = struct{}{}
 				}
 			}
 
@@ -447,6 +435,7 @@ func (m *Manager) SetCooldownStateStore(store CooldownStateStore) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cooldownStore = store
+	m.cooldownStoreRevision++
 }
 
 // SetRoundTripperProvider register a provider that returns a per-auth RoundTripper.
