@@ -1002,9 +1002,15 @@ func extractAndRemoveBetas(body []byte) ([]string, []byte) {
 	return betas, body
 }
 
-// disableThinkingIfToolChoiceForced checks if tool_choice forces tool use and disables thinking.
-// Anthropic API does not allow thinking when tool_choice is set to "any" or a specific tool.
-// See: https://docs.anthropic.com/en/docs/build-with-claude/extended-thinking#important-considerations
+// Legacy forced tools remove implicit thinking. A native model has already
+// validated explicit suffixes, and caller-owned fields must remain intact.
+func (controls claudeMessageControls) applyForcedToolPolicy(body []byte, nativeContract, cloaked bool) []byte {
+	if controls.nativeWire || (nativeContract && (!cloaked || controls.thinkingSuffix || controls.zeroBudget)) {
+		return body
+	}
+	return disableThinkingIfToolChoiceForced(body)
+}
+
 func disableThinkingIfToolChoiceForced(body []byte) []byte {
 	toolChoiceType := gjson.GetBytes(body, "tool_choice.type").String()
 	// "auto" is allowed with thinking, but "any" or "tool" (specific tool) are not

@@ -979,3 +979,29 @@ func TestClaudeThinkingRequestedAliasSuffix(t *testing.T) {
 		t.Fatalf("alias suffix lost, thinking=%s effort=%s err=%v", gjson.GetBytes(up.body, "thinking"), gjson.GetBytes(up.body, "output_config.effort"), err)
 	}
 }
+
+func TestClaudeThinkingForcedToolWithoutSuffix(t *testing.T) {
+	// In legacy mode forced tools drop adaptive thinking. Count the exact
+	// controls sent on generation, including caller-owned bodies in opted-in pools.
+	for _, mode := range []string{"legacy", "caller-cache", "native"} {
+		ex, auth, allow := claudeOAuthPoolFixture(t, mode == "native", mode == "caller-cache")
+		req := cliproxyexecutor.Request{Model: "claude-opus-5", Payload: []byte(`{"model":"claude-opus-5","messages":[{"role":"user","content":"hello"}],"max_tokens":2048,"thinking":{"type":"adaptive"},"output_config":{"effort":"high"},"tools":[{"name":"read","input_schema":{"type":"object"}}],"tool_choice":{"type":"any"}}`)}
+		for _, path := range []string{"execute", "stream", "count"} {
+			t.Run(mode+"/"+path, func(t *testing.T) {
+				up := &midSystemUpstream{}
+				if err := runFinalThinkingExecutor(path, ex, allow(up.context(t, nil)), auth, req); err != nil || !up.called {
+					t.Fatalf("dispatch=%v err=%v", up.called, err)
+				}
+				for _, field := range []string{"thinking.type", "output_config.effort"} {
+					want := ""
+					if mode != "legacy" {
+						want = gjson.GetBytes(req.Payload, field).String()
+					}
+					if got := gjson.GetBytes(up.body, field).String(); got != want {
+						t.Errorf("%s=%q, want %q", field, got, want)
+					}
+				}
+			})
+		}
+	}
+}

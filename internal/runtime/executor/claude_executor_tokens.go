@@ -219,6 +219,9 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	cloaked := !nativeWire && policy.Cloak && !preserveClaudeCallerCache(body, policy, settings, nativePrefix, callerCache)
 	nativePassthrough := confirmedClaudeCode && !cloaked
 	body = restoreClaudeHelperOutputConfigIfEligible(nativeThinkingWire, body, req, opts, from.String(), to.String(), claudeCodeDetection, nativePassthrough)
+	if usesNativeContract {
+		body = controls.applyForcedToolPolicy(body, usesNativeContract, cloaked)
+	}
 	if cloaked {
 		if !settings.strictMode {
 			if errSystem := validateClaudeCallerSystemBlocks(gjson.GetBytes(body, "system")); errSystem != nil {

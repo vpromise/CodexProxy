@@ -265,9 +265,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			return nil, err
 		}
 	}
-	if !customNative && (!usesNativeContract || (cloaked && !controls.thinkingSuffix && !controls.zeroBudget)) {
-		body = disableThinkingIfToolChoiceForced(body)
-	}
+	body = controls.applyForcedToolPolicy(body, usesNativeContract, cloaked)
 	body = reconcileClaudeCodeContextManagement(body, contextManagementState)
 	if !customNative && (!usesNativeContract || cloaked) {
 		body = normalizeClaudeSamplingForUpstream(body, nativePassthrough)
