@@ -8,7 +8,7 @@ import { SelectionCheckbox } from '@/components/ui/SelectionCheckbox';
 import { IconAlertTriangle, IconSearch, IconTrash2 } from '@/components/ui/icons';
 import { useNotificationStore } from '@/stores';
 import type { AccountPool, IsolationSettings, PoolAccount, Provider } from './types';
-import { providerName, validPoolEgress } from './types';
+import { poolProviderChange, providerName, validPoolEgress } from './types';
 import styles from '@/pages/AccessIsolationPage.module.scss';
 
 interface PoolEditorProps {
@@ -61,7 +61,7 @@ export function PoolEditor({
     const apply = () => {
       setSearch('');
       setSelectedOnly(false);
-      onChange({ provider, accounts: [] });
+      onChange(poolProviderChange(provider));
     };
     if (pool.accounts.length === 0) {
       apply();

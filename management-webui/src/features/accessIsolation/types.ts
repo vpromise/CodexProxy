@@ -5,8 +5,17 @@ export interface AccountPool {
   name: string;
   provider: Provider;
   accounts: string[];
+  'preserve-native-body'?: boolean;
+  'caller-managed-cache'?: boolean;
   egress?: { mode: 'inherit' | 'direct-ip'; 'source-ip'?: string };
 }
+
+export const poolProviderChange = (provider: Provider): Partial<AccountPool> => ({
+  provider,
+  accounts: [],
+  'preserve-native-body': undefined,
+  'caller-managed-cache': undefined,
+});
 
 export interface KeyBinding {
   key: string;
