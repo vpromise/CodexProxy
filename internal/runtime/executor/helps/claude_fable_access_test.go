@@ -1,13 +1,47 @@
 package helps
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
+	log "github.com/sirupsen/logrus"
 )
+
+func TestClaudeCatalogBackoffLogFields(t *testing.T) {
+	var buf bytes.Buffer
+	logger := log.StandardLogger()
+	out, formatter, level := logger.Out, logger.Formatter, logger.GetLevel()
+	t.Cleanup(func() {
+		logger.SetOutput(out)
+		logger.SetFormatter(formatter)
+		logger.SetLevel(level)
+	})
+	logger.SetOutput(&buf)
+	logger.SetFormatter(&logging.LogFormatter{})
+	logger.SetLevel(log.InfoLevel)
+	var b ClaudeCatalogBackoff
+	b.Failed("fixture", "usage", http.StatusTooManyRequests, 10*time.Minute)
+	for _, want := range []string{`catalog_stage="usage"`, "catalog_status=429", "catalog_failures=1", "catalog_retry_at=" + b.RetryAt.UTC().Format(time.RFC3339)} {
+		if !bytes.Contains(buf.Bytes(), []byte(want)) {
+			t.Errorf("missing %q in %s", want, buf.String())
+		}
+	}
+	buf.Reset()
+	b.Failed("fixture", "usage", http.StatusTooManyRequests, 10*time.Minute)
+	if buf.Len() != 0 {
+		t.Fatalf("duplicate warning: %s", buf.String())
+	}
+	b.Recovered("fixture")
+	if !bytes.Contains(buf.Bytes(), []byte(`catalog_stage="usage"`)) || !bytes.Contains(buf.Bytes(), []byte("catalog_failures=2")) || bytes.Contains(buf.Bytes(), []byte("catalog_retry_at=")) {
+		t.Errorf("unexpected recovery log: %s", buf.String())
+	}
+}
 
 const (
 	fableTestID  = "claude-fable-5-2"

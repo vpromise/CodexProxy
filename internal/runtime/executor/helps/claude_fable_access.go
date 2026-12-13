@@ -163,7 +163,7 @@ func (b *ClaudeCatalogBackoff) Recovered(index string) {
 	if b.failures == 0 {
 		return
 	}
-	log.WithFields(log.Fields{"auth_index": index, "stage": b.lastStage, "failures": b.failures}).
+	log.WithFields(log.Fields{"auth_index": index, "catalog_stage": b.lastStage, "catalog_failures": b.failures}).
 		Info("Claude catalog lookup recovered")
 	*b = ClaudeCatalogBackoff{}
 }
@@ -209,8 +209,8 @@ func (b *ClaudeCatalogBackoff) Failed(index, stage string, status int, retryAfte
 	b.failures++
 	if b.failures == 1 || stage != b.lastStage || status != b.lastStatus {
 		log.WithFields(log.Fields{
-			"auth_index": index, "stage": stage, "status": status, "failures": b.failures,
-			"retry_at": b.RetryAt.UTC().Format(time.RFC3339),
+			"auth_index": index, "catalog_stage": stage, "catalog_status": status, "catalog_failures": b.failures,
+			"catalog_retry_at": b.RetryAt.UTC().Format(time.RFC3339),
 		}).Warn("Claude catalog lookup unavailable")
 	}
 	b.lastStage, b.lastStatus = stage, status
