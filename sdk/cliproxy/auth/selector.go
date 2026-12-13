@@ -75,6 +75,7 @@ const (
 	blockReasonNone blockReason = iota
 	blockReasonCooldown
 	blockReasonDisabled
+	blockReasonCatalog
 	blockReasonOther
 )
 
@@ -220,27 +221,45 @@ func preferCodexWebsocketAuths(ctx context.Context, provider string, available [
 	return available
 }
 
-func collectAvailableByPriority(auths []*Auth, model string, now time.Time) (available map[int][]*Auth, cooldownCount, quotaCount int, earliest time.Time) {
-	available = make(map[int][]*Auth)
-	for i := 0; i < len(auths); i++ {
-		candidate := auths[i]
-		blocked, reason, next := isAuthBlockedForModel(candidate, model, now)
-		if !blocked {
-			priority := authPriority(candidate)
-			available[priority] = append(available[priority], candidate)
-			continue
+// selectionBlocks summarizes only candidates admitted by the request's
+// selection policy. Never replay another caller's upstream error body.
+type selectionBlocks struct {
+	total, cooldown, quota, catalog int
+	earliest                        time.Time
+}
+
+func (b *selectionBlocks) record(auth *Auth, model string, reason blockReason, next, now time.Time) {
+	b.total++
+	switch reason {
+	case blockReasonCatalog:
+		b.catalog++
+	case blockReasonCooldown:
+		b.cooldown++
+		if quotaCooldownForModel(auth, model, now, next) {
+			b.quota++
 		}
-		if reason == blockReasonCooldown {
-			cooldownCount++
-			if quotaCooldownForModel(candidate, model, now, next) {
-				quotaCount++
-			}
-			if !next.IsZero() && (earliest.IsZero() || next.Before(earliest)) {
-				earliest = next
-			}
+		if !next.IsZero() && (b.earliest.IsZero() || next.Before(b.earliest)) {
+			b.earliest = next
 		}
 	}
-	return available, cooldownCount, quotaCount, earliest
+}
+
+func (b selectionBlocks) unavailableError(provider, model string, now time.Time) error {
+	if b.total == 0 {
+		return &Error{Code: "auth_not_found", Message: "no auth available"}
+	}
+	if b.catalog == b.total {
+		return &Error{HTTPStatus: http.StatusBadRequest, Message: `{"error":{"type":"invalid_request_error","code":"model_not_found","param":"model","message":"The requested model is not in the currently accessible catalog.","subreason":"model_not_in_accessible_catalog"}}`}
+	}
+	if b.cooldown == b.total && !b.earliest.IsZero() {
+		if provider == "mixed" {
+			provider = ""
+		}
+		err := newModelCooldownError(model, provider, b.earliest.Sub(now))
+		err.quotaLimited = b.quota == b.cooldown
+		return err
+	}
+	return &Error{Code: "auth_unavailable", Message: "no auth available"}
 }
 
 func getAvailableAuths(auths []*Auth, provider, model string, now time.Time) ([]*Auth, error) {
@@ -278,29 +297,32 @@ func getAvailableAuthsAcrossPriorities(auths []*Auth, provider, model string, no
 }
 
 func getAvailableAuthsWithPriorityMode(auths []*Auth, provider, model string, now time.Time, allPriorities bool) ([]*Auth, error) {
+	return availableAuthsWithResolver(auths, provider, model, now, allPriorities, nil)
+}
+
+func availableAuthsWithResolver(auths []*Auth, provider, model string, now time.Time, allPriorities bool, resolve func(*Auth, string) string) ([]*Auth, error) {
 	if len(auths) == 0 {
 		return nil, &Error{Code: "auth_not_found", Message: "no auth candidates"}
 	}
-
-	availableByPriority, cooldownCount, quotaCount, earliest := collectAvailableByPriority(auths, model, now)
-	if len(availableByPriority) == 0 {
-		if cooldownCount == len(auths) && !earliest.IsZero() {
-			providerForError := provider
-			if providerForError == "mixed" {
-				providerForError = ""
-			}
-			resetIn := earliest.Sub(now)
-			if resetIn < 0 {
-				resetIn = 0
-			}
-			cooldownErr := newModelCooldownError(model, providerForError, resetIn)
-			cooldownErr.quotaLimited = quotaCount == cooldownCount
-			return nil, cooldownErr
+	available := make(map[int][]*Auth)
+	var blocks selectionBlocks
+	for _, candidate := range auths {
+		target := model
+		if resolve != nil {
+			target = resolve(candidate, model)
 		}
-		return nil, &Error{Code: "auth_unavailable", Message: "no auth available"}
+		blocked, reason, next := isAuthBlockedForModel(candidate, target, now)
+		if blocked {
+			blocks.record(candidate, target, reason, next, now)
+			continue
+		}
+		priority := authPriority(candidate)
+		available[priority] = append(available[priority], candidate)
 	}
-
-	return availableAuthsFromPriorityBuckets(availableByPriority, allPriorities), nil
+	if len(available) == 0 {
+		return nil, blocks.unavailableError(provider, model, now)
+	}
+	return availableAuthsFromPriorityBuckets(available, allPriorities), nil
 }
 
 // availableAuthsFromPriorityBuckets flattens availability buckets into a stable, ID-sorted slice.
@@ -619,6 +641,9 @@ func isAuthBlockedForModel(auth *Auth, model string, now time.Time) (bool, block
 				}
 				if next.IsZero() {
 					return true, reason, time.Time{}
+				}
+				if reason == blockReasonOther && isCodexCatalogMiss(auth, state.LastError) {
+					reason = blockReasonCatalog
 				}
 				if !blocked || next.After(nextRetry) || (next.Equal(nextRetry) && reason == blockReasonCooldown) {
 					blocked = true

@@ -454,51 +454,7 @@ func (m *Manager) availableAuthsForRouteModelAcrossPriorities(auths []*Auth, pro
 }
 
 func (m *Manager) availableAuthsForRouteModelWithPriorityMode(auths []*Auth, provider, routeModel string, now time.Time, allPriorities bool) ([]*Auth, error) {
-	if len(auths) == 0 {
-		return nil, &Error{Code: "auth_not_found", Message: "no auth candidates"}
-	}
-
-	availableByPriority := make(map[int][]*Auth)
-	cooldownCount := 0
-	quotaCount := 0
-	var earliest time.Time
-	for _, candidate := range auths {
-		checkModel := m.selectionModelForAuth(candidate, routeModel)
-		blocked, reason, next := isAuthBlockedForModel(candidate, checkModel, now)
-		if !blocked {
-			priority := authPriority(candidate)
-			availableByPriority[priority] = append(availableByPriority[priority], candidate)
-			continue
-		}
-		if reason == blockReasonCooldown {
-			cooldownCount++
-			if quotaCooldownForModel(candidate, checkModel, now, next) {
-				quotaCount++
-			}
-			if !next.IsZero() && (earliest.IsZero() || next.Before(earliest)) {
-				earliest = next
-			}
-		}
-	}
-
-	if len(availableByPriority) == 0 {
-		if cooldownCount == len(auths) && !earliest.IsZero() {
-			providerForError := provider
-			if providerForError == "mixed" {
-				providerForError = ""
-			}
-			resetIn := earliest.Sub(now)
-			if resetIn < 0 {
-				resetIn = 0
-			}
-			cooldownErr := newModelCooldownError(routeModel, providerForError, resetIn)
-			cooldownErr.quotaLimited = quotaCount == cooldownCount
-			return nil, cooldownErr
-		}
-		return nil, &Error{Code: "auth_unavailable", Message: "no auth available"}
-	}
-
-	return availableAuthsFromPriorityBuckets(availableByPriority, allPriorities), nil
+	return availableAuthsWithResolver(auths, provider, routeModel, now, allPriorities, m.selectionModelForAuth)
 }
 
 // availableAuthsForSelector reports the candidates handed to priority-scoped consumers such as

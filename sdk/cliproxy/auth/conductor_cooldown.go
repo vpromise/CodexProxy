@@ -902,8 +902,16 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 
 					statusCode := statusCodeFromResult(result.Error)
 					if isModelSupportResultError(result.Error) {
-						next := now.Add(12 * time.Hour)
-						state.NextRetryAfter = next
+						ttl := 12 * time.Hour
+						if isCodexCatalogMiss(auth, result.Error) {
+							// The account catalog can change independently of the OAuth
+							// claims. Recheck on demand, never before an upstream hint.
+							ttl = 5 * time.Minute
+							if result.RetryAfter != nil && *result.RetryAfter > ttl {
+								ttl = *result.RetryAfter
+							}
+						}
+						state.NextRetryAfter = now.Add(ttl)
 					} else if isCloudflareChallengeResultError(result.Error) {
 						next, backoffLevel := nextCloudflareCooldown(state.Quota.BackoffLevel, disableCooling, now)
 						state.NextRetryAfter = next
@@ -1831,6 +1839,22 @@ func isInvalidGrantResultError(err *Error) bool {
 		return false
 	}
 	return isInvalidGrantErrorMessage(err.Code) || isInvalidGrantErrorMessage(err.Message)
+}
+
+// Only the structured Codex account-catalog rejection is a short-lived
+// negative lookup. An unrelated model, plan or parameter error is not.
+func isCodexCatalogMiss(auth *Auth, err *Error) bool {
+	if auth == nil || auth.Provider != "codex" || err == nil || err.HTTPStatus != http.StatusBadRequest {
+		return false
+	}
+	var payload struct {
+		Error struct {
+			Code      string
+			Subreason string
+		}
+	}
+	return json.Unmarshal([]byte(err.Message), &payload) == nil &&
+		payload.Error.Code == "model_not_found" && payload.Error.Subreason == "model_not_in_accessible_catalog"
 }
 
 func isModelSupportResultError(err *Error) bool {

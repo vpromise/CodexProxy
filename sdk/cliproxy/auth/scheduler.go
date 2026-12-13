@@ -516,10 +516,7 @@ func (s *authScheduler) pickMixedWithStrategy(ctx context.Context, providers []s
 // mixedUnavailableErrorLocked synthesizes the mixed-provider cooldown or unavailable error.
 func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model string, predicate func(*scheduledAuth) bool) error {
 	now := time.Now()
-	total := 0
-	cooldownCount := 0
-	quotaCount := 0
-	earliest := time.Time{}
+	var blocks selectionBlocks
 	for _, providerKey := range providers {
 		providerState := s.providers[providerKey]
 		if providerState == nil {
@@ -529,27 +526,9 @@ func (s *authScheduler) mixedUnavailableErrorLocked(providers []string, model st
 		if shard == nil {
 			continue
 		}
-		localTotal, localCooldownCount, localQuotaCount, localEarliest := shard.availabilitySummaryLocked(predicate, now)
-		total += localTotal
-		cooldownCount += localCooldownCount
-		quotaCount += localQuotaCount
-		if !localEarliest.IsZero() && (earliest.IsZero() || localEarliest.Before(earliest)) {
-			earliest = localEarliest
-		}
+		shard.collectBlocksLocked(predicate, now, &blocks)
 	}
-	if total == 0 {
-		return &Error{Code: "auth_not_found", Message: "no auth available"}
-	}
-	if cooldownCount == total && !earliest.IsZero() {
-		resetIn := earliest.Sub(now)
-		if resetIn < 0 {
-			resetIn = 0
-		}
-		cooldownErr := newModelCooldownError(model, "", resetIn)
-		cooldownErr.quotaLimited = quotaCount == cooldownCount
-		return cooldownErr
-	}
-	return &Error{Code: "auth_unavailable", Message: "no auth available"}
+	return blocks.unavailableError("", model, now)
 }
 
 // scheduledAuthPredicate filters request-ineligible auths before scheduler state advances.
@@ -1032,55 +1011,34 @@ func (m *modelScheduler) readyCountAtPriorityLocked(preferWebsocket bool, priori
 // unavailableErrorLocked returns the correct unavailable or cooldown error for the shard.
 func (m *modelScheduler) unavailableErrorLocked(provider, model string, predicate func(*scheduledAuth) bool) error {
 	now := time.Now()
-	total, cooldownCount, quotaCount, earliest := m.availabilitySummaryLocked(predicate, now)
-	if total == 0 {
-		return &Error{Code: "auth_not_found", Message: "no auth available"}
-	}
-	if cooldownCount == total && !earliest.IsZero() {
-		providerForError := provider
-		if providerForError == "mixed" {
-			providerForError = ""
-		}
-		resetIn := earliest.Sub(now)
-		if resetIn < 0 {
-			resetIn = 0
-		}
-		cooldownErr := newModelCooldownError(model, providerForError, resetIn)
-		cooldownErr.quotaLimited = quotaCount == cooldownCount
-		return cooldownErr
-	}
-	return &Error{Code: "auth_unavailable", Message: "no auth available"}
+	var blocks selectionBlocks
+	m.collectBlocksLocked(predicate, now, &blocks)
+	return blocks.unavailableError(provider, model, now)
 }
 
-// availabilitySummaryLocked summarizes candidates, cooldown causes, and earliest retry time.
-func (m *modelScheduler) availabilitySummaryLocked(predicate func(*scheduledAuth) bool, now time.Time) (int, int, int, time.Time) {
+func (m *modelScheduler) collectBlocksLocked(predicate func(*scheduledAuth) bool, now time.Time, blocks *selectionBlocks) {
 	if m == nil {
-		return 0, 0, 0, time.Time{}
+		return
 	}
-	total := 0
-	cooldownCount := 0
-	quotaCount := 0
-	earliest := time.Time{}
 	for _, entry := range m.entries {
 		if predicate != nil && !predicate(entry) {
 			continue
 		}
-		total++
 		if entry == nil || entry.auth == nil {
+			blocks.total++
 			continue
 		}
-		if entry.state != scheduledStateCooldown {
-			continue
+		reason := blockReasonOther
+		switch entry.state {
+		case scheduledStateCooldown:
+			reason = blockReasonCooldown
+		case scheduledStateBlocked:
+			// The blocked bucket also holds expired and unauthorized credentials.
+			// Only a current, model-specific catalog denial can explain a 400.
+			_, reason, _ = isAuthBlockedForModel(entry.auth, m.modelKey, now)
 		}
-		cooldownCount++
-		if quotaCooldownForModel(entry.auth, m.modelKey, now, entry.nextRetryAt) {
-			quotaCount++
-		}
-		if !entry.nextRetryAt.IsZero() && (earliest.IsZero() || entry.nextRetryAt.Before(earliest)) {
-			earliest = entry.nextRetryAt
-		}
+		blocks.record(entry.auth, m.modelKey, reason, entry.nextRetryAt, now)
 	}
-	return total, cooldownCount, quotaCount, earliest
 }
 
 // rebuildIndexesLocked reconstructs ready and blocked views from the current entry map.
