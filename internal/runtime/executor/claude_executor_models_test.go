@@ -107,8 +107,8 @@ func TestOfficialClaudeCatalogPreservesManualThinking(t *testing.T) {
 				}
 				up := &midSystemUpstream{}
 				req := cliproxyexecutor.Request{Model: m.ID, Payload: body}
-				if err := runFinalThinkingExecutor(path, ex, authorize(up.context(t, nil)), auth, req); err != nil || !up.called {
-					t.Fatalf("dispatch=%t err=%v", up.called, err)
+				if errRun := runFinalThinkingExecutor(path, ex, authorize(up.context(t, nil)), auth, req); errRun != nil || !up.called {
+					t.Fatalf("dispatch=%t err=%v", up.called, errRun)
 				}
 				for _, field := range []string{"thinking.type", "thinking.budget_tokens", "max_tokens"} {
 					if gjson.GetBytes(body, field).Raw != gjson.GetBytes(up.body, field).Raw {

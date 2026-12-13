@@ -43,11 +43,17 @@ func (p *fableProbe) fetch(path string, dst any) (int, time.Duration, error) {
 	return http.StatusOK, 0, json.Unmarshal([]byte(body), dst)
 }
 
+func (p *fableProbe) lookup(t *testing.T) func() bool {
+	var access ClaudeFableAccess
+	return func() bool {
+		return access.Resolve(t.Context(), "fixture", []string{fableTestID}, p.fetch)[fableTestID]
+	}
+}
+
 func TestClaudeFableAccessBackoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var a ClaudeFableAccess
 		p := fableProbe{profile: fableTestPro, usage: fableTestYes, usageStatus: 429}
-		resolve := func() bool { return a.Resolve(t.Context(), "fixture", []string{fableTestID}, p.fetch)[fableTestID] }
+		resolve := p.lookup(t)
 		for i, mins := range []int{5, 10, 20, 40, 60, 60} {
 			if resolve() || p.usages != i+1 {
 				t.Fatalf("attempt %d: unexpected grant or usage count %d", i, p.usages)
@@ -109,9 +115,8 @@ func TestClaudeFableAccessTransientFailureIsBounded(t *testing.T) {
 
 func TestClaudeFableAccessProfileAndDenialTTL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var a ClaudeFableAccess
 		p := fableProbe{profile: fableTestPro, usage: fableTestNo}
-		resolve := func() bool { return a.Resolve(t.Context(), "fixture", []string{fableTestID}, p.fetch)[fableTestID] }
+		resolve := p.lookup(t)
 		for range 360 {
 			if resolve() {
 				t.Fatal("unexpected access")
@@ -140,9 +145,8 @@ func TestClaudeFableAccessProfileAndDenialTTL(t *testing.T) {
 
 func TestClaudeFableAccessInvalidAndRejectedResponses(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var a ClaudeFableAccess
 		p := fableProbe{profile: fableTestPro, usage: fableTestYes, profileStatus: 429}
-		resolve := func() bool { return a.Resolve(t.Context(), "fixture", []string{fableTestID}, p.fetch)[fableTestID] }
+		resolve := p.lookup(t)
 		if resolve() || resolve() || p.profiles != 1 || p.usages != 0 {
 			t.Fatal("unverified profile granted access or ignored cooldown")
 		}
@@ -166,9 +170,8 @@ func TestClaudeFableAccessInvalidAndRejectedResponses(t *testing.T) {
 
 func TestClaudeFableAccessIndependentExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var a ClaudeFableAccess
 		p := fableProbe{profile: fableTestPro, usage: fableTestYes}
-		resolve := func() bool { return a.Resolve(t.Context(), "fixture", []string{fableTestID}, p.fetch)[fableTestID] }
+		resolve := p.lookup(t)
 		if !resolve() {
 			t.Fatal("missing initial grant")
 		}
@@ -192,4 +195,27 @@ func TestClaudeFableAccessIndependentExpiry(t *testing.T) {
 			t.Fatal("incomplete payment information was cached as a confirmed denial")
 		}
 	})
+}
+
+func TestClaudeFableAccessReevaluatesCatalogWithCachedGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile, usage string
+		wantUsages           int
+	}{
+		{"included", fableTestMax, "", 0},
+		{"credits", fableTestPro, fableTestYes, 1},
+		{"scoped", fableTestPro, `{"extra_usage":{"is_enabled":false},"limits":[{"kind":"weekly_scoped","scope":{"model":{"id":"claude-fable-5-2"}}}]}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var a ClaudeFableAccess
+			p := fableProbe{profile: tc.profile, usage: tc.usage}
+			ids := []string{"claude-fable-5-1"}
+			initial := a.Resolve(t.Context(), "fixture", ids, p.fetch)
+			ids = append(ids, fableTestID)
+			got := a.Resolve(t.Context(), "fixture", ids, p.fetch)
+			if !got[fableTestID] || (tc.name == "scoped" && got[ids[0]]) || initial[fableTestID] || p.profiles != 1 || p.usages != tc.wantUsages {
+				t.Fatalf("initial=%v after catalog change=%v profiles=%d usages=%d", initial, got, p.profiles, p.usages)
+			}
+		})
+	}
 }

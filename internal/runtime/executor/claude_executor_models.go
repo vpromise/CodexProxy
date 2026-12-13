@@ -62,11 +62,20 @@ func (m *claudeOfficialModel) UnmarshalJSON(data []byte) error {
 // FetchOfficialModels loads the catalog with the same account and transport
 // as inference. The aliases are checked with Anthropic's model lookup.
 func (e *ClaudeExecutor) FetchOfficialModels(ctx context.Context, auth *cliproxyauth.Auth) ([]*registry.ModelInfo, error) {
-	return e.RefreshOfficialModels(ctx, auth, &helps.ClaudeFableAccess{})
+	return e.RefreshOfficialModels(ctx, auth, &helps.ClaudeFableAccess{}, nil)
 }
 
+// ClaudeCatalogRateLimit applies to model discovery only, never to inference.
+type ClaudeCatalogRateLimit struct {
+	Stage      string
+	RetryAfter time.Duration
+}
+
+func (e *ClaudeCatalogRateLimit) Error() string { return "Claude model catalog returned HTTP 429" }
+
 // RefreshOfficialModels reuses the account's access checks across catalog ticks.
-func (e *ClaudeExecutor) RefreshOfficialModels(ctx context.Context, auth *cliproxyauth.Auth, access *helps.ClaudeFableAccess) ([]*registry.ModelInfo, error) {
+// afterAccess lets the caller withdraw revoked IDs before further alias lookups.
+func (e *ClaudeExecutor) RefreshOfficialModels(ctx context.Context, auth *cliproxyauth.Auth, access *helps.ClaudeFableAccess, afterAccess func()) ([]*registry.ModelInfo, error) {
 	if !HasOfficialClaudeCatalog(auth) {
 		return nil, fmt.Errorf("official Claude model catalog requires a native OAuth credential")
 	}
@@ -93,6 +102,13 @@ func (e *ClaudeExecutor) RefreshOfficialModels(ctx context.Context, auth *clipro
 		}()
 		if resp.StatusCode != http.StatusOK {
 			wait, _ := helps.ParseClaudeDownstreamRetryAfter(resp.Header, time.Now())
+			if resp.StatusCode == http.StatusTooManyRequests && strings.HasPrefix(path, "/v1/models") {
+				stage := "models"
+				if strings.HasPrefix(path, "/v1/models/") {
+					stage = "alias"
+				}
+				return resp.StatusCode, wait, &ClaudeCatalogRateLimit{Stage: stage, RetryAfter: wait}
+			}
 			return resp.StatusCode, wait, fmt.Errorf("Claude model catalog returned HTTP %d", resp.StatusCode)
 		}
 		const maxCatalogBytes = 2 << 20
@@ -154,6 +170,9 @@ func (e *ClaudeExecutor) RefreshOfficialModels(ctx context.Context, auth *clipro
 		allowed := access.Resolve(ctx, auth.EnsureIndex(), fableIDs, fetch)
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if afterAccess != nil {
+			afterAccess()
 		}
 		for _, id := range fableIDs {
 			if !allowed[id] {

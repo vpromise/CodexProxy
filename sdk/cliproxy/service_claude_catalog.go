@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"reflect"
 	"slices"
 	"sync"
@@ -34,9 +35,10 @@ func officialClaudeOwner(auth *coreauth.Auth) claudeCatalogOwner {
 }
 
 type claudeCatalogSnapshot struct {
-	owner  claudeCatalogOwner
-	models []*ModelInfo
-	fable  helps.ClaudeFableAccess
+	owner   claudeCatalogOwner
+	models  []*ModelInfo
+	fable   helps.ClaudeFableAccess
+	backoff helps.ClaudeCatalogBackoff
 }
 
 // Formatting differences in an upstream JSON object must not rebind the
@@ -77,7 +79,52 @@ func (s *Service) officialClaudeModels(auth *coreauth.Auth) []*ModelInfo {
 	if !ok || snapshot.owner != officialClaudeOwner(auth) {
 		return nil
 	}
-	return snapshot.models
+	return snapshot.unexpiredModels(time.Now())
+}
+
+// Use the canonical name so a short alias expires with the snapshot it selects.
+func (c claudeCatalogSnapshot) unexpiredModels(now time.Time) []*ModelInfo {
+	deadline := c.fable.Expiry()
+	if deadline.IsZero() || now.Before(deadline) {
+		return c.models
+	}
+	return slices.DeleteFunc(slices.Clone(c.models), func(model *ModelInfo) bool {
+		return c.fable.LostAccess(c.fable, model.Name)
+	})
+}
+
+// Catalog requests can block independently of their registration's lifetime.
+// Retire expired models even if a worker is stuck or has no eligible route.
+func (s *Service) expireClaudeCatalogGrants(ctx context.Context) time.Duration {
+	now := time.Now()
+	next := now.Add(time.Minute)
+	var changed []string
+	s.claudeCatalogMu.Lock()
+	for id, snapshot := range s.claudeCatalogs {
+		deadline := snapshot.fable.Expiry()
+		if deadline.IsZero() {
+			continue
+		}
+		if now.Before(deadline) {
+			if deadline.Before(next) {
+				next = deadline
+			}
+			continue
+		}
+		models := snapshot.unexpiredModels(now)
+		if len(models) != len(snapshot.models) {
+			snapshot.models = models
+			s.claudeCatalogs[id] = snapshot
+			changed = append(changed, id)
+		}
+	}
+	s.claudeCatalogMu.Unlock()
+	for _, id := range changed {
+		if auth, ok := s.latestAuthForModelRegistration(id); ok && !auth.Disabled && executor.HasOfficialClaudeCatalog(auth) {
+			s.refreshModelRegistrationForAuthWithContext(ctx, auth, nil)
+		}
+	}
+	return time.Until(next)
 }
 
 // A background operation has no caller pool. Use a route only if every
@@ -127,6 +174,8 @@ func (s *Service) runOfficialClaudeCatalog(ctx context.Context) {
 	waiting := s.dueOfficialClaudeCatalogs(running)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	expiry := time.NewTimer(s.expireClaudeCatalogGrants(ctx))
+	defer expiry.Stop()
 	for {
 		if ctx.Err() != nil {
 			return
@@ -150,6 +199,8 @@ func (s *Service) runOfficialClaudeCatalog(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-expiry.C:
+			expiry.Reset(s.expireClaudeCatalogGrants(ctx))
 		case <-ticker.C:
 			waiting = s.dueOfficialClaudeCatalogs(running)
 		case id := <-finished:
@@ -221,37 +272,56 @@ func (s *Service) refreshOfficialClaudeCatalog(ctx context.Context, cfg *config.
 	if snapshot.owner != owner {
 		snapshot = claudeCatalogSnapshot{owner: owner}
 	}
+	if time.Now().Before(snapshot.backoff.RetryAt) {
+		return
+	}
 	previousAccess := snapshot.fable
-	models, err := executor.NewClaudeExecutor(cfg).RefreshOfficialModels(ctx, auth, &snapshot.fable)
-	if err != nil {
-		if ctx.Err() != nil {
-			return
+	withdraw := func() {
+		// A slow alias lookup must not defer a revocation. Only remove models
+		// here. Publishing new IDs still requires the complete catalog.
+		lost := func(model *ModelInfo) bool {
+			return snapshot.fable.LostAccess(previousAccess, model.Name)
 		}
-		entry := log.WithField("auth_index", auth.EnsureIndex()).WithError(err)
-		if snapshot.models == nil {
-			entry.Warn("Claude catalog refresh failed before any models were verified for this registration")
-		} else {
-			models = slices.DeleteFunc(slices.Clone(snapshot.models), func(model *ModelInfo) bool {
-				return snapshot.fable.LostAccess(previousAccess, model.Name)
-			})
-			entry.WithField("retained", len(models)).Warn("Claude catalog refresh failed; retaining previously verified models")
+		if slices.ContainsFunc(snapshot.models, lost) {
+			snapshot.models = slices.DeleteFunc(slices.Clone(snapshot.models), lost)
+			s.publishClaudeCatalog(ctx, cfg, auth, snapshot)
 		}
 	}
+	models, err := executor.NewClaudeExecutor(cfg).RefreshOfficialModels(ctx, auth, &snapshot.fable, withdraw)
+	if limited, ok := err.(*executor.ClaudeCatalogRateLimit); ok {
+		snapshot.backoff.Failed(auth.EnsureIndex(), limited.Stage, http.StatusTooManyRequests, limited.RetryAfter)
+	} else if err == nil {
+		snapshot.backoff.Recovered(auth.EnsureIndex())
+		snapshot.models = models
+	} else if ctx.Err() == nil {
+		log.WithField("auth_index", auth.EnsureIndex()).WithError(err).
+			WithField("retained", len(snapshot.models)).Warn("Claude catalog refresh failed")
+	}
+	// Keep only a rate limit if cancellation or a reload invalidates the worker.
+	if !s.publishClaudeCatalog(ctx, cfg, auth, snapshot) && (snapshot.backoff.RetryAt.After(time.Now()) ||
+		snapshot.fable.Backoff.RetryAt.After(time.Now())) {
+		s.rememberClaudeCatalogBackoff(auth.ID, snapshot)
+	}
+}
+
+func (s *Service) publishClaudeCatalog(ctx context.Context, cfg *config.Config, auth *coreauth.Auth, snapshot claudeCatalogSnapshot) bool {
 	latest := s.currentClaudeCatalogAuth(auth)
 	if latest == nil {
-		return
+		return false
 	}
 	s.cfgMu.RLock()
 	if s.cfg != cfg || ctx.Err() != nil {
 		s.cfgMu.RUnlock()
-		return
+		return false
 	}
 	changed := false
-	s.applyAuthModelRegistration(auth, func() {
+	published := s.applyAuthModelRegistration(auth, func() {
 		s.claudeCatalogMu.Lock()
 		defer s.claudeCatalogMu.Unlock()
-		changed = (err == nil && snapshot.models == nil) || !sameClaudeCatalog(snapshot.models, models)
-		snapshot.models = models
+		// The expiry timer can change the live snapshot while this job waits.
+		current := s.claudeCatalogs[auth.ID]
+		snapshot.models = snapshot.unexpiredModels(time.Now())
+		changed = (snapshot.models != nil && (current.owner != snapshot.owner || current.models == nil)) || !sameClaudeCatalog(current.models, snapshot.models)
 		// Cache updates (especially backoff) survive unchanged catalogs and
 		// failures in alias discovery after the permission check.
 		if s.claudeCatalogs == nil {
@@ -261,6 +331,32 @@ func (s *Service) refreshOfficialClaudeCatalog(ctx context.Context, cfg *config.
 	})
 	s.cfgMu.RUnlock()
 	if changed && s.refreshModelRegistrationForAuthWithContext(ctx, latest, nil) {
-		log.WithField("auth_index", auth.EnsureIndex()).Infof("Claude official catalog refreshed: %d supported model IDs", len(models))
+		log.WithField("auth_index", auth.EnsureIndex()).Infof("Claude official catalog refreshed: %d supported model IDs", len(snapshot.models))
 	}
+	return published
+}
+
+func (s *Service) rememberClaudeCatalogBackoff(id string, pending claudeCatalogSnapshot) {
+	latest, ok := s.latestAuthForModelRegistration(id)
+	if !ok || officialClaudeOwner(latest) != pending.owner {
+		return
+	}
+	s.applyAuthModelRegistration(latest, func() {
+		s.claudeCatalogMu.Lock()
+		defer s.claudeCatalogMu.Unlock()
+		current := s.claudeCatalogs[id]
+		if current.owner != pending.owner {
+			current = claudeCatalogSnapshot{owner: pending.owner}
+		}
+		if pending.fable.Backoff.RetryAt.After(current.fable.Backoff.RetryAt) {
+			current.fable.Backoff = pending.fable.Backoff
+		}
+		if pending.backoff.RetryAt.After(current.backoff.RetryAt) {
+			current.backoff = pending.backoff
+		}
+		if s.claudeCatalogs == nil {
+			s.claudeCatalogs = make(map[string]claudeCatalogSnapshot)
+		}
+		s.claudeCatalogs[id] = current
+	})
 }

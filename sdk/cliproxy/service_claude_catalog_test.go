@@ -19,16 +19,7 @@ import (
 
 func TestOfficialClaudeCatalogFableRetryAfter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg := &config.Config{}
-		cfg.ClaudeCode.OfficialModelDiscovery = true
-		s := &Service{cfg: cfg, coreManager: coreauth.NewManager(nil, nil, nil)}
-		auth, err := s.coreManager.Register(t.Context(), &coreauth.Auth{ID: t.Name(), Provider: "claude", Metadata: map[string]any{
-			"account_uuid": "account", "organization_uuid": "org", "access_token": "fixture",
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer registry.GetGlobalRegistry().UnregisterClient(auth.ID)
+		s, cfg, auth := fableCatalogFixture(t)
 		var catalogs, profiles, usages int
 		rt := claudeThreadServiceRoundTripper(func(r *http.Request) (*http.Response, error) {
 			status, header, body := http.StatusOK, make(http.Header), ""
@@ -213,16 +204,8 @@ func TestOfficialClaudeCatalogLimitsConcurrentRequests(t *testing.T) {
 
 func TestOfficialClaudeCatalogFableOwnerAndPartialFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg := &config.Config{}
-		cfg.ClaudeCode.OfficialModelDiscovery = true
-		s := &Service{cfg: cfg, coreManager: coreauth.NewManager(nil, nil, nil)}
-		auth, err := s.coreManager.Register(t.Context(), &coreauth.Auth{ID: t.Name(), Provider: "claude", Metadata: map[string]any{
-			"account_uuid": "account", "organization_uuid": "first", "access_token": "fixture",
-		}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer registry.GetGlobalRegistry().UnregisterClient(auth.ID)
+		s, cfg, auth := fableCatalogFixture(t)
+		var err error
 		var profiles, usages int
 		aliasFails := false
 		rt := claudeThreadServiceRoundTripper(func(r *http.Request) (*http.Response, error) {
@@ -282,4 +265,164 @@ func TestOfficialClaudeCatalogFableOwnerAndPartialFailure(t *testing.T) {
 		}
 		check(1, 3, 4)
 	})
+}
+
+func fableCatalogFixture(t *testing.T) (*Service, *config.Config, *coreauth.Auth) {
+	t.Helper()
+	cfg := &config.Config{}
+	cfg.ClaudeCode.OfficialModelDiscovery = true
+	s := &Service{cfg: cfg, coreManager: coreauth.NewManager(nil, nil, nil)}
+	auth, err := s.coreManager.Register(t.Context(), &coreauth.Auth{ID: t.Name(), Provider: "claude", Metadata: map[string]any{
+		"account_uuid": "account", "organization_uuid": "org", "access_token": "fixture",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(auth.ID) })
+
+	return s, cfg, auth
+}
+
+// The catalog worker must keep retiring expired grants even when an unrelated
+// alias lookup is stuck, and must not publish stale results when it resumes.
+func TestOfficialClaudeCatalogFableBlockedAlias(t *testing.T) {
+	for _, statusCode := range []int{http.StatusTooManyRequests, http.StatusForbidden} {
+		t.Run(http.StatusText(statusCode), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, _, auth := fableCatalogFixture(t)
+				blocked, release := make(chan struct{}), make(chan struct{})
+				var usage int
+				rt := claudeThreadServiceRoundTripper(func(r *http.Request) (*http.Response, error) {
+					status, header, body := http.StatusOK, make(http.Header), ""
+					switch r.URL.Path {
+					case "/v1/models":
+						body = `{"has_more":false,"data":[{"id":"claude-sonnet-5-20251001"},{"id":"claude-fable-5-2"}]}`
+					case "/api/oauth/profile":
+						body = `{"organization":{"organization_type":"claude_pro"}}`
+					case "/api/oauth/usage":
+						usage++
+						if usage == 1 {
+							body = `{"extra_usage":{"is_enabled":true,"credits_can_pay":"yes"}}`
+						} else {
+							status = statusCode
+							header.Set("Retry-After", "7200")
+						}
+					case "/v1/models/claude-sonnet-5":
+						status = 404
+						if usage == 2 {
+							select {
+							case <-blocked:
+							default:
+								close(blocked)
+							}
+							select {
+							case <-release:
+							case <-r.Context().Done():
+								return nil, r.Context().Err()
+							}
+						}
+					default:
+						t.Errorf("unexpected path %s", r.URL.Path)
+					}
+					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})
+				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt)))
+				defer cancel()
+				go s.runOfficialClaudeCatalog(ctx)
+				select {
+				case <-blocked:
+				case <-time.After(32 * time.Minute):
+					t.Fatal("usage was not refreshed")
+				}
+				check := func(want int) {
+					t.Helper()
+					synctest.Wait()
+					got := s.officialClaudeModels(auth)
+					registered := registry.GetGlobalRegistry().GetModelsForClient(auth.ID)
+					if len(got) != want || len(registered) != want {
+						t.Errorf("catalog=%d registered=%d want=%d", len(got), len(registered), want)
+					}
+				}
+				if statusCode == http.StatusForbidden {
+					check(1)
+				} else {
+					check(2)
+				}
+				time.Sleep(30 * time.Minute)
+				check(1)
+				close(release)
+				check(1)
+			})
+		})
+	}
+}
+
+func TestOfficialClaudeCatalogRetryAcrossReload(t *testing.T) {
+	for _, stage := range []string{"models", "alias", "usage", "profile"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, cfg, auth := fableCatalogFixture(t)
+				var hits int
+				initial := cfg
+				job, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				rt := claudeThreadServiceRoundTripper(func(r *http.Request) (*http.Response, error) {
+					status, header, body := http.StatusOK, make(http.Header), ""
+					var step string
+					switch r.URL.Path {
+					case "/v1/models":
+						step = "models"
+						body = `{"has_more":false,"data":[{"id":"claude-sonnet-5-20251001"},{"id":"claude-fable-5-2"}]}`
+					case "/api/oauth/profile":
+						step = "profile"
+						body = `{"organization":{"organization_type":"claude_pro"}}`
+					case "/api/oauth/usage":
+						step = "usage"
+						body = `{"extra_usage":{"is_enabled":false}}`
+					case "/v1/models/claude-sonnet-5":
+						step = "alias"
+						status = http.StatusNotFound
+					default:
+						t.Fatal(r.URL.Path)
+					}
+					if step == stage {
+						hits++
+						if hits == 1 {
+							status = http.StatusTooManyRequests
+							header.Set("Retry-After", "600")
+							if step == "profile" {
+								cancel()
+							}
+						}
+					}
+					// Replacing the config invalidates this refresh, even if the
+					// account and its upstream rate limit are still the same.
+					if hits == 1 && stage != "profile" && (step == "alias" || stage == "models") && s.cfg == initial {
+						next := *initial
+						s.cfg = &next
+					}
+					return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+				})
+				ctx := context.WithValue(t.Context(), "cliproxy.roundtripper", http.RoundTripper(rt))
+				s.refreshOfficialClaudeCatalog(context.WithValue(job, "cliproxy.roundtripper", http.RoundTripper(rt)), cfg, auth)
+				if s.officialClaudeModels(auth) != nil {
+					t.Fatal("published models from stale configuration")
+				}
+				cfg = s.cfg
+				time.Sleep(9 * time.Minute)
+				s.refreshOfficialClaudeCatalog(ctx, cfg, auth)
+				if hits != 1 {
+					t.Fatalf("premature retry of %s after reload: hits=%d", stage, hits)
+				}
+				if stage == "usage" && len(s.officialClaudeModels(auth)) != 1 {
+					t.Fatal("usage backoff blocked unrelated models")
+				}
+				time.Sleep(time.Minute)
+				s.refreshOfficialClaudeCatalog(ctx, cfg, auth)
+				if hits != 2 || len(s.officialClaudeModels(auth)) != 1 {
+					t.Fatal("refresh did not resume at Retry-After")
+				}
+			})
+		})
+	}
 }

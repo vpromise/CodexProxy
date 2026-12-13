@@ -3,6 +3,7 @@ package helps
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,12 +27,18 @@ type claudePlan struct {
 type ClaudeFableAccess struct {
 	plan         claudePlan
 	profileUntil time.Time
+	grant        fableGrant
 	allowed      map[string]bool
 	validUntil   time.Time
-	retryAt      time.Time
-	failures     int
-	lastStage    string
-	lastStatus   int
+	Backoff      ClaudeCatalogBackoff
+}
+
+// ClaudeCatalogBackoff is scoped to one registration and one kind of lookup.
+type ClaudeCatalogBackoff struct {
+	RetryAt    time.Time
+	failures   int
+	lastStage  string
+	lastStatus int
 }
 
 type claudeCatalogFetch func(path string, dst any) (int, time.Duration, error)
@@ -40,7 +47,7 @@ type claudeCatalogFetch func(path string, dst any) (int, time.Duration, error)
 // previously verified IDs, but can never make a new model available.
 func (a *ClaudeFableAccess) Resolve(ctx context.Context, index string, ids []string, fetch claudeCatalogFetch) map[string]bool {
 	now := time.Now()
-	if now.Before(a.retryAt) {
+	if now.Before(a.Backoff.RetryAt) {
 		return a.previous(now)
 	}
 	if !now.Before(a.profileUntil) {
@@ -48,7 +55,8 @@ func (a *ClaudeFableAccess) Resolve(ctx context.Context, index string, ids []str
 			Organization claudePlan `json:"organization"`
 		}
 		status, wait, err := fetch("/api/oauth/profile", &profile)
-		if ctx.Err() != nil {
+		// A canceled worker must still convey a received rate limit.
+		if ctx.Err() != nil && status != http.StatusTooManyRequests {
 			return nil
 		}
 		if err != nil || profile.Organization.Type == "" {
@@ -62,61 +70,81 @@ func (a *ClaudeFableAccess) Resolve(ctx context.Context, index string, ids []str
 		a.profileUntil = time.Now().Add(claudeProfileTTL)
 	}
 	if time.Now().Before(a.validUntil) {
-		a.recovered(index)
-		return a.allowed
+		a.Backoff.Recovered(index)
+		return a.match(ids)
 	}
 
-	var usage claudeFableUsage
-	included := a.plan.Type == "claude_max" || a.plan.Type == "claude_ultra" ||
-		((a.plan.Type == "claude_team" || a.plan.Type == "claude_enterprise") && a.plan.Seat == "premium")
-	checkUsage := !included && a.plan.Type != "claude_free"
-	if checkUsage {
+	grant := fableGrant{family: a.plan.includesFable()}
+	if !grant.family && a.plan.Type != "claude_free" {
+		var usage claudeFableUsage
 		status, wait, err := fetch("/api/oauth/usage", &usage)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && status != http.StatusTooManyRequests {
 			return nil
 		}
-		if err != nil {
+		var known bool
+		if err == nil {
+			grant, known = usage.grant(ids)
+		}
+		if !known {
 			return a.failed(index, "usage", status, wait)
 		}
 	}
+	a.Backoff.Recovered(index)
+	a.grant = grant
+	a.validUntil = time.Now().Add(fableGrantTTL)
+	if !grant.family && len(grant.scoped) == 0 {
+		a.validUntil = time.Now().Add(fableDeniedTTL)
+	} else if a.validUntil.After(a.profileUntil) {
+		a.validUntil = a.profileUntil
+	}
+	return a.match(ids)
+}
+
+func (p claudePlan) includesFable() bool {
+	return p.Type == "claude_max" || p.Type == "claude_ultra" ||
+		((p.Type == "claude_team" || p.Type == "claude_enterprise") && p.Seat == "premium")
+}
+
+// Cache the entitlement independently of which models happened to be listed.
+// Only a fresh entitlement can authorize a newly advertised model.
+type fableGrant struct {
+	family bool
+	scoped map[string]bool
+}
+
+func (a *ClaudeFableAccess) match(ids []string) map[string]bool {
 	allowed := make(map[string]bool)
 	for _, id := range ids {
-		if included || usage.allows(id) {
+		if a.grant.family || a.grant.scoped[id] {
 			allowed[id] = true
 		}
 	}
-	ttl := fableGrantTTL
-	if len(allowed) == 0 {
-		// A scoped allowance is sufficient by itself. Without one, missing
-		// payment information is not a verified denial or a grant.
-		if checkUsage && usage.Extra.CanPay != "no" && (usage.Extra.Enabled == nil || *usage.Extra.Enabled) {
-			return a.failed(index, "usage", http.StatusOK, 0)
-		}
-		ttl = fableDeniedTTL
-	}
-	a.recovered(index)
 	a.allowed = allowed
-	a.validUntil = time.Now().Add(ttl)
-	if len(allowed) > 0 && a.validUntil.After(a.profileUntil) {
-		a.validUntil = a.profileUntil
-	}
 	return allowed
 }
 
-func (a *ClaudeFableAccess) recovered(index string) {
-	if a.failures == 0 {
+func (b *ClaudeCatalogBackoff) Recovered(index string) {
+	if b.failures == 0 {
 		return
 	}
-	log.WithFields(log.Fields{"auth_index": index, "stage": a.lastStage, "failures": a.failures}).
-		Info("Claude Fable access check recovered")
-	a.retryAt, a.failures, a.lastStage, a.lastStatus = time.Time{}, 0, "", 0
+	log.WithFields(log.Fields{"auth_index": index, "stage": b.lastStage, "failures": b.failures}).
+		Info("Claude catalog lookup recovered")
+	*b = ClaudeCatalogBackoff{}
 }
 
 func (a *ClaudeFableAccess) previous(now time.Time) map[string]bool {
-	if now.Before(a.validUntil.Add(fableGrace)) {
+	if now.Before(a.Expiry()) {
 		return a.allowed
 	}
 	return nil
+}
+
+// Expiry is the latest time at which an unavailable lookup may keep a grant.
+func (a *ClaudeFableAccess) Expiry() time.Time {
+	if len(a.allowed) == 0 {
+		return time.Time{}
+	}
+	return a.validUntil.Add(fableGrace)
 }
 
 // LostAccess also covers aliases, whose canonical ID is the model name.
@@ -132,19 +160,24 @@ func (a *ClaudeFableAccess) failed(index, stage string, status int, retryAfter t
 		a.validUntil = time.Time{}
 		a.profileUntil = time.Time{}
 	}
+	a.Backoff.Failed(index, stage, status, retryAfter)
+	return a.previous(now)
+}
+
+func (b *ClaudeCatalogBackoff) Failed(index, stage string, status int, retryAfter time.Duration) {
+	now := time.Now()
 	// Honor longer server delays, including HTTP dates. A missing or zero
 	// Retry-After must not restart a lookup on every catalog tick.
-	delay := min(5*time.Minute<<min(a.failures, 4), time.Hour)
-	a.retryAt = now.Add(max(delay, retryAfter))
-	a.failures++
-	if a.failures == 1 || stage != a.lastStage || status != a.lastStatus {
+	delay := min(5*time.Minute<<min(b.failures, 4), time.Hour)
+	b.RetryAt = now.Add(max(delay, retryAfter))
+	b.failures++
+	if b.failures == 1 || stage != b.lastStage || status != b.lastStatus {
 		log.WithFields(log.Fields{
-			"auth_index": index, "stage": stage, "status": status, "failures": a.failures,
-			"retry_at": a.retryAt.UTC().Format(time.RFC3339),
-		}).Warn("Claude Fable access check unavailable")
+			"auth_index": index, "stage": stage, "status": status, "failures": b.failures,
+			"retry_at": b.RetryAt.UTC().Format(time.RFC3339),
+		}).Warn("Claude catalog lookup unavailable")
 	}
-	a.lastStage, a.lastStatus = stage, status
-	return a.previous(now)
+	b.lastStage, b.lastStatus = stage, status
 }
 
 type claudeFableUsage struct {
@@ -163,19 +196,29 @@ type claudeFableUsage struct {
 	} `json:"extra_usage"`
 }
 
-func (usage *claudeFableUsage) allows(id string) bool {
-	if usage.Extra.Enabled != nil && *usage.Extra.Enabled && usage.Extra.CanPay == "yes" {
-		return true
+// A scoped allowance is sufficient by itself. Without one, incomplete
+// payment information is neither a verified denial nor a new grant.
+func (usage *claudeFableUsage) grant(ids []string) (fableGrant, bool) {
+	extra := usage.Extra
+	if extra.Enabled != nil && *extra.Enabled && extra.CanPay == "yes" {
+		return fableGrant{family: true}, true
 	}
-	// A spent weekly quota still represents a supported model.
+	var grant fableGrant
 	for _, limit := range usage.Limits {
 		if limit.Kind != "weekly_scoped" {
 			continue
 		}
 		model := limit.Scope.Model
-		if model.ID == id || model.ID == "fable" || (model.ID == "" && strings.EqualFold(model.Name, "Fable")) {
-			return true
+		if model.ID == "fable" || (model.ID == "" && strings.EqualFold(model.Name, "Fable")) {
+			return fableGrant{family: true}, true
+		}
+		if strings.HasPrefix(model.ID, "claude-fable-") || slices.Contains(ids, model.ID) {
+			if grant.scoped == nil {
+				grant.scoped = make(map[string]bool)
+			}
+			grant.scoped[model.ID] = true
 		}
 	}
-	return false
+	denied := extra.CanPay == "no" || (extra.Enabled != nil && !*extra.Enabled)
+	return grant, denied || len(grant.scoped) > 0
 }
