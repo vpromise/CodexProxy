@@ -590,3 +590,39 @@ func TestCodexClientTemplateFallbackWithoutFixedDefault(t *testing.T) {
 		t.Fatalf("fallback = %q, want lowest-priority template", got)
 	}
 }
+
+func TestCodexModesCannotBecomeDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		seconds int
+		want    int
+	}{
+		{"0.143.9", 60, 1}, {"0.176.9", 60, 2}, {"0.177.0", 0, 2}, {"0.177.0", 60, 3},
+	} {
+		entry := map[string]any{
+			"default_reasoning_level":    "ultra",
+			"supported_reasoning_levels": []any{map[string]any{"effort": "ultra"}, map[string]any{"effort": "medium"}, map[string]any{"effort": "persistent"}},
+			"model_messages":             map[string]any{"persistent_instructions": "test", "persistent_turn_budget": map[string]any{"budget_seconds": tc.seconds}},
+		}
+		sanitizeCodexClientReasoningMetadata(entry, tc.version)
+		if entry["default_reasoning_level"] != "medium" || len(entry["supported_reasoning_levels"].([]any)) != tc.want {
+			t.Errorf("client %s budget %d: got %v", tc.version, tc.seconds, entry)
+		}
+	}
+}
+
+func TestCodexClientModesDoNotLeakThroughFallback(t *testing.T) {
+	for _, id := range []string{"custom-model-without-support", "gpt-6-astra"} {
+		model := map[string]any{"id": id}
+		if id == "gpt-6-astra" {
+			model["thinking"] = &registry.ThinkingSupport{Levels: []string{"medium"}}
+		}
+		entry := BuildResponseForClient([]map[string]any{model}, nil, false, "0.177.1")["models"].([]map[string]any)[0]
+		for _, level := range entry["supported_reasoning_levels"].([]any) {
+			switch stringModelValue(level.(map[string]any), "effort") {
+			case "ultra", "persistent":
+				t.Errorf("%s inherited undeclared mode %v", id, level)
+			}
+		}
+	}
+}

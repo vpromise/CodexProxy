@@ -486,6 +486,8 @@ func convertOpenAIResponsesRequestToClaude(modelName string, inputRawJSON []byte
 				if namespaceName := strings.TrimSpace(item.Get("namespace").String()); namespaceName != "" {
 					// Rebuild the qualified name emitted by the previous Responses turn.
 					name = qualifyResponsesNamespaceToolName(namespaceName, name)
+				} else {
+					name = names.resolveBare(name)
 				}
 				isCustomToolCall := typ == "custom_tool_call"
 
@@ -1465,7 +1467,7 @@ func splitResponsesQualifiedFunctionCallFromRequest(requestRawJSON []byte, quali
 	root := gjson.ParseBytes(requestRawJSON)
 	winners := responsesToolWinners(root)
 	toolNames := buildClaudeToolNamesWithWinners(root, winners)
-	identity := toolNames.identity(qualifiedName)
+	identity := toolNames.responseIdentity(qualifiedName)
 
 	descriptor, ok := winners[identity]
 	if !ok {

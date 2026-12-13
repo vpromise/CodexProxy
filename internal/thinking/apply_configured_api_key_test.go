@@ -224,3 +224,35 @@ func TestApplyThinkingWithModelInfoUsesOriginalResponsesEffort(t *testing.T) {
 		t.Fatalf("output effort = %q, want max; body=%s", got, out)
 	}
 }
+
+func TestCodexPersistentWireEffort(t *testing.T) {
+	const baseline = `{"reasoning":{"effort":"disabled","context":"all_turns"}}`
+	for _, tc := range []struct {
+		name, model, source, body, want string
+		enabled                         bool
+	}{
+		{"responses", "example", "openai-response", baseline, "disabled", true},
+		{"native", "example", "codex", baseline, "disabled", true},
+		{"suffix wins", "example(high)", "openai-response", baseline, "high", true},
+		{"unsupported", "example", "openai-response", baseline, "", false},
+		{"chat", "example", "openai", baseline, "", true},
+		{"picker mode", "example", "codex", `{"reasoning":{"effort":"persistent"}}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &registry.ModelInfo{ID: "example", Type: "codex", Thinking: &registry.ThinkingSupport{Levels: []string{"low", "high"}}}
+			if tc.enabled {
+				info.Thinking.Modes = []string{"persistent"}
+			}
+			got, err := thinking.ApplyThinkingWithModelInfo([]byte(tc.body), []byte(tc.body), tc.model, tc.source, "codex", "codex", info)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatalf("expected rejection, got %s", got)
+				}
+				return
+			}
+			if err != nil || gjson.GetBytes(got, "reasoning.effort").String() != tc.want || gjson.GetBytes(got, "reasoning.context").String() != "all_turns" {
+				t.Fatalf("unexpected result %s %v", got, err)
+			}
+		})
+	}
+}

@@ -83,6 +83,13 @@ func ValidateConfig(config ThinkingConfig, modelInfo *registry.ModelInfo, fromFo
 	strictBudget := !fromSuffix && fromFormat != "" && isSameProviderFamily(fromFormat, toFormat) && !modelFamilyMismatch
 	budgetDerivedFromLevel := false
 
+	// Persistent is encoded as disabled only on the Codex Responses wire.
+	// Keep it out of ordered efforts, suffix parsing and cross-family conversions.
+	if config.Mode == ModeLevel && !fromSuffix && (fromFormat == "codex" || fromFormat == "openai-response") &&
+		toFormat == "codex" && config.Level == "disabled" && HasLevel(support.Modes, "persistent") {
+		return &config, nil
+	}
+
 	switch toCapability {
 	case CapabilityBudgetOnly:
 		if config.Mode == ModeLevel {

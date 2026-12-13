@@ -197,3 +197,61 @@ func TestBuildClaudeToolNames_DeclaredToolsPrecedeHistory(t *testing.T) {
 		t.Fatalf("history tool.x = %q, want prefix tool_x_", names.claudeName("tool.x"))
 	}
 }
+
+func TestClaudeBareNamespaceHistoryAndReply(t *testing.T) {
+	const ns = `{"type":"namespace","name":"editor","tools":[{"type":"custom","name":"edit"}]}`
+	const direct = `{"type":"function","name":"edit","parameters":{"type":"object"}}`
+	const other = `{"type":"namespace","name":"other","tools":[{"type":"function","name":"edit"}]}`
+	for _, tc := range []struct{ label, tools, wire, namespace, kind string }{
+		{"unique", ns, "editor__edit", "editor", "custom_tool_call"},
+		{"ambiguous", ns + "," + other, "edit", "", "function_call"},
+		{"direct", ns + "," + direct, "edit", "", "function_call"},
+		{"direct first", direct + "," + ns, "edit", "", "function_call"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			req := []byte(`{"tools":[` + tc.tools + `],"input":[{"type":"function_call","call_id":"call_a","name":"edit","arguments":"{}"},{"type":"function_call_output","call_id":"call_a","output":"ok"}]}`)
+			body := ConvertOpenAIResponsesRequestToClaude("claude-sonnet-4-6", req, false)
+			if got := gjson.GetBytes(body, "messages.0.content.0.name").String(); got != tc.wire {
+				t.Errorf("history: got %q want %q", got, tc.wire)
+			}
+			if name, namespace := splitResponsesQualifiedFunctionCallFromRequest(req, "edit"); name != "edit" || namespace != tc.namespace {
+				t.Errorf("identity: %q %q", name, namespace)
+			}
+			chunks := []string{
+				`data: {"type":"message_start","message":{"id":"msg_a","model":"claude-sonnet-4-6"}}`,
+				`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call_a","name":"edit","input":{}}}`,
+				`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"input\":\"test\"}"}}`,
+				`data: {"type":"content_block_stop","index":0}`,
+				`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}`,
+				`data: {"type":"message_stop"}`,
+			}
+			var state any
+			var streamed gjson.Result
+			for _, line := range chunks {
+				for _, event := range ConvertClaudeResponseToOpenAIResponses(t.Context(), "", req, nil, []byte(line), &state) {
+					if _, data, ok := strings.Cut(string(event), "data:"); ok && gjson.Get(data, "type").String() == "response.completed" {
+						streamed = gjson.Get(data, "response.output.0")
+					}
+				}
+			}
+			reply := ConvertClaudeResponseToOpenAIResponsesNonStream(t.Context(), "", req, nil, []byte(strings.Join(chunks, "\n")), nil)
+			for key, item := range map[string]gjson.Result{"stream": streamed, "buffered": gjson.GetBytes(reply, "output.0")} {
+				if item.Get("type").String() != tc.kind || item.Get("name").String() != "edit" || item.Get("namespace").String() != tc.namespace || (tc.kind == "custom_tool_call" && item.Get("input").String() != "test") {
+					t.Errorf("%s: %s", key, item.Raw)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeBareNamespaceBeforeToolFiltering(t *testing.T) {
+	const ns = `{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"edit"}]}`
+	const direct = `{"type":"function","name":"edit","parameters":{"type":"object"}}`
+	for _, tc := range []struct{ tools, want string }{{"", "functions__edit"}, {direct, "edit"}} {
+		raw := []byte(`{"tools":[` + tc.tools + `],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"namespace","name":"functions"}]},"input":[{"type":"additional_tools","role":"developer","tools":[` + ns + `]},{"type":"custom_tool_call","call_id":"c1","name":"edit","input":"text"},{"type":"custom_tool_call_output","call_id":"c1","output":"ok"}]}`)
+		body := ConvertOpenAIResponsesRequestToClaude("claude-test", raw, false)
+		if got := gjson.GetBytes(body, "messages.0.content.0.name").String(); got != tc.want || gjson.GetBytes(body, "messages.0.content.0.input.input").String() != "text" {
+			t.Errorf("history = %s, want %s with custom input", body, tc.want)
+		}
+	}
+}

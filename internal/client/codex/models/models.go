@@ -29,14 +29,15 @@ var (
 )
 
 var codexClientAllowedReasoningLevels = map[string]struct{}{
-	"none":    {},
-	"minimal": {},
-	"low":     {},
-	"medium":  {},
-	"high":    {},
-	"xhigh":   {},
-	"max":     {},
-	"ultra":   {},
+	"none":       {},
+	"minimal":    {},
+	"low":        {},
+	"medium":     {},
+	"high":       {},
+	"xhigh":      {},
+	"max":        {},
+	"ultra":      {},
+	"persistent": {},
 }
 
 var codexClientLegacyAllowedReasoningLevels = map[string]struct{}{
@@ -92,6 +93,20 @@ func buildCodexClientModels(models []map[string]any, providersForModel Providers
 			applyCodexClientMaxTokens(entry, model)
 			applyCodexClientSearchToolSupport(entry, id, true, providersForModel)
 			applyCodexClientImageDetailSupport(entry, id, true, providersForModel)
+			thinking, _ := model["thinking"].(*registry.ThinkingSupport)
+			if thinking == nil {
+				if info := registry.LookupModelInfo(id); info != nil {
+					thinking = info.Thinking
+				}
+			}
+			// A sparse registry entry can omit native capabilities. An
+			// explicit thinking declaration, including an empty one, wins.
+			if thinking == nil {
+				if info := registry.LookupStaticModelInfo(id); info != nil {
+					thinking = info.Thinking
+				}
+			}
+			applyCodexClientModes(entry, thinking)
 			sanitizeCodexClientReasoningMetadata(entry, clientVersion)
 			applyCodexClientVisibilityOverride(entry, id)
 			if optimizeMultiAgentV2 {
@@ -288,8 +303,12 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 		} else {
 			applyCodexClientInputModalitiesMetadata(entry, info.SupportedInputModalities)
 		}
-		applyCodexClientThinkingMetadata(entry, info.Thinking, clientVersion)
 	}
+	thinking, _ := model["thinking"].(*registry.ThinkingSupport)
+	if thinking == nil && info != nil {
+		thinking = info.Thinking
+	}
+	applyCodexClientThinkingMetadata(entry, thinking, clientVersion)
 
 	if maxContextWindow := intModelValue(model, "max_context_length"); maxContextWindow > 0 {
 		contextWindow = maxContextWindow
@@ -394,6 +413,7 @@ func applyCodexClientInputModalitiesMetadata(entry map[string]any, modalities []
 
 func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.ThinkingSupport, clientVersion string) {
 	if thinking == nil {
+		applyCodexClientModes(entry, nil)
 		return
 	}
 
@@ -402,7 +422,7 @@ func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.T
 	firstLevel := ""
 	for _, rawLevel := range thinking.Levels {
 		level := normalizeCodexClientReasoningLevel(rawLevel, clientVersion)
-		if level == "" {
+		if level == "" || level == "persistent" || level == "ultra" {
 			continue
 		}
 		if firstLevel == "" {
@@ -427,6 +447,45 @@ func applyCodexClientThinkingMetadata(entry map[string]any, thinking *registry.T
 
 	entry["supported_reasoning_levels"] = levels
 	entry["default_reasoning_level"] = defaultLevel
+	applyCodexClientModes(entry, thinking)
+}
+
+// Preserve native descriptions and keep fallback templates from granting modes.
+func applyCodexClientModes(entry map[string]any, thinking *registry.ThinkingSupport) {
+	raw, ok := entry["supported_reasoning_levels"].([]any)
+	if !ok {
+		return
+	}
+	declared := make(map[string]bool, 2)
+	if thinking != nil {
+		for _, mode := range thinking.Modes {
+			declared[strings.ToLower(strings.TrimSpace(mode))] = true
+		}
+		// Older configurations listed ultra alongside ordinary levels.
+		for _, level := range thinking.Levels {
+			if strings.EqualFold(strings.TrimSpace(level), "ultra") {
+				declared["ultra"] = true
+			}
+		}
+	}
+	levels := raw[:0]
+	for _, item := range raw {
+		preset, _ := item.(map[string]any)
+		effort := strings.ToLower(stringModelValue(preset, "effort"))
+		if effort == "ultra" || effort == "persistent" {
+			if !declared[effort] {
+				continue
+			}
+			delete(declared, effort)
+		}
+		levels = append(levels, item)
+	}
+	for _, mode := range []string{"ultra", "persistent"} {
+		if declared[mode] && len(levels) > 0 {
+			levels = append(levels, map[string]any{"effort": mode, "description": codexClientReasoningDescription(mode)})
+		}
+	}
+	entry["supported_reasoning_levels"] = levels
 }
 
 func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion string) {
@@ -437,6 +496,7 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 
 	levels := make([]any, 0, len(rawLevels))
 	allowedDefaults := make(map[string]struct{}, len(rawLevels))
+	firstDefault := ""
 	for _, rawLevelEntry := range rawLevels {
 		levelEntry, ok := rawLevelEntry.(map[string]any)
 		if !ok {
@@ -446,21 +506,33 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 		if level == "" {
 			continue
 		}
+		if level == "persistent" {
+			messages, _ := entry["model_messages"].(map[string]any)
+			budget, _ := messages["persistent_turn_budget"].(map[string]any)
+			if stringModelValue(messages, "persistent_instructions") == "" || intModelValue(budget, "budget_seconds") <= 0 {
+				continue
+			}
+		}
 		clonedEntry := cloneCodexClientModelMap(levelEntry)
 		clonedEntry["effort"] = level
 		levels = append(levels, clonedEntry)
-		allowedDefaults[level] = struct{}{}
+		if level != "ultra" && level != "persistent" {
+			allowedDefaults[level] = struct{}{}
+			if firstDefault == "" {
+				firstDefault = level
+			}
+		}
 	}
 
-	if len(levels) == 0 {
-		entry["supported_reasoning_levels"] = levels
+	if firstDefault == "" {
+		entry["supported_reasoning_levels"] = []any{}
 		delete(entry, "default_reasoning_level")
 		return
 	}
 
 	defaultLevel := normalizeCodexClientReasoningLevel(stringModelValue(entry, "default_reasoning_level"), clientVersion)
 	if _, ok := allowedDefaults[defaultLevel]; !ok {
-		defaultLevel = stringModelValue(levels[0].(map[string]any), "effort")
+		defaultLevel = firstDefault
 	}
 
 	entry["supported_reasoning_levels"] = levels
@@ -469,6 +541,11 @@ func sanitizeCodexClientReasoningMetadata(entry map[string]any, clientVersion st
 
 func normalizeCodexClientReasoningLevel(rawLevel string, clientVersion string) string {
 	level := strings.ToLower(strings.TrimSpace(rawLevel))
+	if level == "persistent" {
+		if cmp, ok := compareDottedVersions(clientVersion, "0.177.0"); !ok || cmp < 0 {
+			return ""
+		}
+	}
 	if !supportsExtendedReasoningLevels(clientVersion) {
 		if _, ok := codexClientLegacyAllowedReasoningLevels[level]; !ok {
 			return ""
@@ -564,6 +641,10 @@ func codexClientReasoningDescription(level string) string {
 		return "Extra high reasoning depth for complex problems"
 	case "max":
 		return "Maximum available reasoning depth for complex problems"
+	case "ultra":
+		return "Maximum reasoning with automatic task delegation"
+	case "persistent":
+		return "Keep working on long-running tasks"
 	default:
 		return level
 	}

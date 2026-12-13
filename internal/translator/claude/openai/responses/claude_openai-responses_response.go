@@ -39,7 +39,7 @@ func newClaudeResponsesToolMetadata(request []byte) claudeResponsesToolMetadata 
 }
 
 func (m *claudeResponsesToolMetadata) applyNamespace(item []byte, qualifiedName, itemPath string) []byte {
-	name := m.names.identity(strings.TrimSpace(qualifiedName))
+	name := m.names.responseIdentity(qualifiedName)
 	namespace := ""
 	if descriptor, ok := m.winners[name]; ok && !descriptor.direct {
 		name, namespace = descriptor.childName, descriptor.namespace
@@ -640,7 +640,7 @@ func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, modelName strin
 			st.InFuncBlock = true
 			st.CurrentFCID = cb.Get("id").String()
 			name := cb.Get("name").String()
-			_, isCustomTool := customToolNames[name]
+			_, isCustomTool := customToolNames[st.ToolMetadata.names.responseIdentity(name)]
 			if st.FuncCustom == nil {
 				st.FuncCustom = make(map[int]bool)
 			}
@@ -1133,7 +1133,7 @@ func ConvertClaudeResponseToOpenAIResponsesNonStream(ctx context.Context, _ stri
 				activeMessageItem = item
 			case "tool_use":
 				itemType := "function_call"
-				if _, isCustomTool := customToolNames[cb.Get("name").String()]; isCustomTool {
+				if _, isCustomTool := customToolNames[toolMetadata.names.responseIdentity(cb.Get("name").String())]; isCustomTool {
 					itemType = "custom_tool_call"
 				}
 				item := newOutputItem(itemType, idx)

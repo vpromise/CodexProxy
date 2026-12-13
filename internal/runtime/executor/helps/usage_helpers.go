@@ -34,6 +34,7 @@ type UsageReporter struct {
 	apiKey          string
 	source          string
 	reasoning       string
+	effortUpdated   bool
 	serviceTier     string
 	generate        bool
 	requestedAt     time.Time
@@ -131,6 +132,22 @@ func (r *UsageReporter) SetTranslatedReasoningEffort(payload []byte, format stri
 		return
 	}
 	r.reasoning = thinking.ExtractTranslatedReasoningEffort(payload, format)
+}
+
+// SetCodexWebsocketMetadata installs a fresh baseline before dispatch or retry.
+func (r *UsageReporter) SetCodexWebsocketMetadata(body []byte) {
+	r.reasoning, r.effortUpdated = thinking.ExtractCodexUsageEffort(body)
+}
+
+// InheritCodexEffort returns only explicit updates, never the request baseline.
+func (r *UsageReporter) InheritCodexEffort(inherited string) string {
+	if r.effortUpdated {
+		return r.reasoning
+	}
+	if inherited != "" {
+		r.reasoning = inherited
+	}
+	return inherited
 }
 
 func (r *UsageReporter) TrackHTTPClient(client *http.Client) *http.Client {

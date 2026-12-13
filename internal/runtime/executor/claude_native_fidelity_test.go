@@ -397,3 +397,30 @@ func TestCallerCacheRejectsChangedToolAndExtraMark(t *testing.T) {
 		t.Error("cache normalization changed tool policy or retained an unrequested breakpoint")
 	}
 }
+
+func TestClaudeCacheScopeOrder(t *testing.T) {
+	const global = `{"type":"ephemeral","scope":"global","ttl":"1h"}`
+	const local = `{"type":"ephemeral","ttl":"1h"}`
+	start := `{"tools":[{"name":"test","cache_control":` + global + `}],"system":[{"type":"text","text":"a","cache_control":`
+	end := `}],"messages":[{"role":"user","content":[{"type":"text","text":"b","cache_control":` + global + `}]}],"cache_control":` + global + `}`
+	for _, tc := range []struct {
+		label, mark string
+		keep        bool
+	}{
+		{"leading global", global, true}, {"narrower", local, false}, {"null", "null", true}, {"empty", "{}", true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			raw := []byte(start + tc.mark + end)
+			got := prepareClaudeCacheControlForUpstream(raw, raw, nil, false, false, false)
+			for _, path := range []string{"messages.0.content.0.cache_control", "cache_control"} {
+				mark := gjson.GetBytes(got, path)
+				if mark.Get("scope").Exists() != tc.keep || mark.Get("ttl").String() != "1h" {
+					t.Errorf("%s: %s", path, mark.Raw)
+				}
+			}
+			if gjson.GetBytes(got, "tools.0.cache_control").Raw != global || (tc.keep && !bytes.Equal(raw, got)) {
+				t.Errorf("valid prefix changed: %s", got)
+			}
+		})
+	}
+}

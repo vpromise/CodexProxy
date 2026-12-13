@@ -1904,86 +1904,35 @@ func countCacheControls(payload []byte) int {
 	return count
 }
 
-// normalizeCacheControlTTL ensures cache_control TTL values don't violate the
-// prompt-caching-scope-2026-01-05 ordering constraint: a 1h-TTL block must not
-// appear after a 5m-TTL block anywhere in the evaluation order.
-//
-// Anthropic evaluates blocks in order: tools → system (index 0..N) → messages.
-// Within each section, blocks are evaluated in array order. A 5m (default) block
-// followed by a 1h block at ANY later position is an error — including within
-// the same section (e.g. system[1]=5m then system[3]=1h).
-//
-// Strategy: walk all cache_control blocks in evaluation order. Once a 5m block
-// is seen, strip ttl from ALL subsequent 1h blocks (downgrading them to 5m).
+// normalizeCacheControlTTL normalizes cache breakpoints in evaluation order.
+// The global scope and 1h TTL each require an uninterrupted prefix of the
+// same kind. Narrow the later breakpoint without changing the earlier ones.
 func normalizeCacheControlTTL(payload []byte) []byte {
 	if len(payload) == 0 || !gjson.ValidBytes(payload) {
 		return payload
 	}
 
-	original := payload
-	seen5m := false
-	modified := false
-
-	processBlock := func(path string, obj gjson.Result) {
-		cc := obj.Get("cache_control")
-		if !cc.IsObject() {
+	seen5m, seenLocal := false, false
+	forEachClaudeCacheControlBlock(payload, func(path string, block gjson.Result) {
+		cc := block.Get("cache_control")
+		if !cc.IsObject() || cc.Get("type").String() != "ephemeral" {
 			return
 		}
-		ttl := cc.Get("ttl")
-		if ttl.Type != gjson.String || ttl.String() != "1h" {
-			seen5m = true
-			return
-		}
-		if !seen5m {
-			return
-		}
-		ttlPath := claudeCacheControlPath(path) + ".ttl"
-		updated, errDel := sjson.DeleteBytes(payload, ttlPath)
-		if errDel != nil {
-			return
-		}
-		payload = updated
-		modified = true
-	}
-
-	tools := gjson.GetBytes(payload, "tools")
-	if tools.IsArray() {
-		tools.ForEach(func(idx, item gjson.Result) bool {
-			processBlock(fmt.Sprintf("tools.%d", int(idx.Int())), item)
-			return true
-		})
-	}
-
-	system := gjson.GetBytes(payload, "system")
-	if system.IsArray() {
-		system.ForEach(func(idx, item gjson.Result) bool {
-			processBlock(fmt.Sprintf("system.%d", int(idx.Int())), item)
-			return true
-		})
-	}
-
-	messages := gjson.GetBytes(payload, "messages")
-	if messages.IsArray() {
-		messages.ForEach(func(msgIdx, msg gjson.Result) bool {
-			content := msg.Get("content")
-			if !content.IsArray() {
-				return true
+		if cc.Get("scope").String() != "global" {
+			seenLocal = true
+		} else if seenLocal {
+			if updated, err := sjson.DeleteBytes(payload, claudeCacheControlPath(path)+".scope"); err == nil {
+				payload = updated
 			}
-			content.ForEach(func(itemIdx, item gjson.Result) bool {
-				processBlock(fmt.Sprintf("messages.%d.content.%d", int(msgIdx.Int()), int(itemIdx.Int())), item)
-				return true
-			})
-			return true
-		})
-	}
-
-	if top := gjson.GetBytes(payload, "cache_control"); top.IsObject() {
-		processBlock("", gjson.Parse(`{"cache_control":`+top.Raw+`}`))
-	}
-
-	if !modified {
-		return original
-	}
+		}
+		if cc.Get("ttl").String() != "1h" {
+			seen5m = true
+		} else if seen5m {
+			if updated, err := sjson.DeleteBytes(payload, claudeCacheControlPath(path)+".ttl"); err == nil {
+				payload = updated
+			}
+		}
+	})
 	return payload
 }
 

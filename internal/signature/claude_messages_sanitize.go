@@ -27,18 +27,20 @@ func SanitizeClaudeMessagesForClaudeUpstream(payload []byte, targetModel string,
 	}
 
 	preserveEmpty := len(preserveEmptyThinkingBlocks) > 0 && preserveEmptyThinkingBlocks[0]
-	keptMessages := make([]string, 0, len(messages.Array()))
+	items := messages.Array()
+	keptMessages := make([]string, 0, len(items))
 	modified := false
-	for messageIndex, message := range messages.Array() {
+	for messageIndex, message := range items {
 		content := message.Get("content")
 		if !content.IsArray() {
 			keptMessages = append(keptMessages, message.Raw)
 			continue
 		}
 
-		keptParts := make([]string, 0, len(content.Array()))
+		parts := content.Array()
+		keptParts := make([]string, 0, len(parts))
 		messageModified := false
-		for partIndex, part := range content.Array() {
+		for partIndex, part := range parts {
 			switch part.Get("type").String() {
 			case "tool_use":
 				updated := part.Raw

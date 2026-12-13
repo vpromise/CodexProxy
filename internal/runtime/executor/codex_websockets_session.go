@@ -75,8 +75,9 @@ type codexWebsocketSession struct {
 	terminalConn *websocket.Conn
 	terminalErr  error
 
-	responseStateConn   *websocket.Conn
-	terminalResponseIDs map[string]struct{}
+	responseStateConn *websocket.Conn
+	// Presence marks a terminal response. The value is its optional effort update.
+	terminalResponseIDs map[string]string
 	// activeResponseID is the newest response known to run, or to have run,
 	// on responseStateConn. The read loop sets it on response.created and on
 	// the terminal event of that same response, before the payload is
@@ -159,7 +160,36 @@ func (s *codexWebsocketSession) resetTerminalError(conn *websocket.Conn) {
 	s.terminalErr = nil
 	if s.responseStateConn != conn {
 		s.responseStateConn = conn
-		s.terminalResponseIDs = make(map[string]struct{})
+		s.terminalResponseIDs = make(map[string]string)
+	}
+	s.activeMu.Unlock()
+}
+
+func (s *codexWebsocketSession) parentEffort(conn *websocket.Conn, body []byte) string {
+	if s == nil || conn == nil {
+		return ""
+	}
+	parent := strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String())
+	if parent == "" {
+		return ""
+	}
+	s.activeMu.Lock()
+	defer s.activeMu.Unlock()
+	if s.responseStateConn != conn {
+		return ""
+	}
+	return s.terminalResponseIDs[parent]
+}
+
+func (s *codexWebsocketSession) rememberEffort(conn *websocket.Conn, payload []byte, update string) {
+	if s == nil || update == "" || conn == nil {
+		return
+	}
+	id := gjson.GetBytes(payload, "response.id").String()
+	s.activeMu.Lock()
+	// Only the reader can mark a response terminal, on its original socket.
+	if _, terminal := s.terminalResponseIDs[id]; terminal && s.responseStateConn == conn {
+		s.terminalResponseIDs[id] = strings.Clone(update)
 	}
 	s.activeMu.Unlock()
 }
@@ -826,7 +856,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 						if terminalID != "" && eventType != "error" {
 							// Match the pre-existing terminal-ID recording,
 							// which never covered error events.
-							sess.terminalResponseIDs[terminalID] = struct{}{}
+							sess.terminalResponseIDs[terminalID] = ""
 						}
 						if terminalID != "" && sess.activeResponseID == terminalID {
 							sess.activeResponseTerminal = true

@@ -17,8 +17,9 @@ var claudeToolNamePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 // tool names for one request, and back. The request and response translators
 // build it from the same Responses JSON, so both sides agree.
 type claudeToolNames struct {
-	toClaude   map[string]string
-	fromClaude map[string]string
+	toClaude       map[string]string
+	fromClaude     map[string]string
+	uniqueChildren map[string]string
 }
 
 func buildClaudeToolNames(root gjson.Result) claudeToolNames {
@@ -40,9 +41,38 @@ func buildClaudeToolNamesWithWinners(root gjson.Result, winners map[string]respo
 			m.assign(d.name, d.name, taken)
 		}
 	}
+	// Bare child names are safe only when a single winning declaration owns
+	// the name and no direct tool (or fully qualified name) shadows it.
+	for _, d := range winners {
+		if d.direct || d.childName == "" {
+			continue
+		}
+		if _, shadowed := winners[d.childName]; shadowed {
+			continue
+		}
+		if m.uniqueChildren == nil {
+			m.uniqueChildren = make(map[string]string)
+		}
+		if _, seen := m.uniqueChildren[d.childName]; seen {
+			m.uniqueChildren[d.childName] = ""
+		} else {
+			m.uniqueChildren[d.childName] = d.name
+		}
+	}
 	m.allocate(declared, taken)
 	m.allocate(responsesHistoryToolIdentities(root), taken)
 	return m
+}
+
+func (m claudeToolNames) resolveBare(name string) string {
+	if qualified := m.uniqueChildren[name]; qualified != "" {
+		return qualified
+	}
+	return name
+}
+
+func (m claudeToolNames) responseIdentity(name string) string {
+	return m.resolveBare(m.identity(strings.TrimSpace(name)))
 }
 
 // claudeName returns the Claude name for a qualified Responses identity.

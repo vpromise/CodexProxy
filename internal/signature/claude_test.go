@@ -771,3 +771,16 @@ func TestNativeSignatureCompatibilityRejectsNestedPrefixes(t *testing.T) {
 		}
 	}
 }
+
+func BenchmarkClaudeToolHistorySanitization(b *testing.B) {
+	const turn = `{"role":"assistant","content":[{"type":"tool_use","name":"read","input":{"signature":"preserve","model":"keep"},"thought_signature":"drop","model":"old"}]}`
+	payload := []byte(`{"messages":[` + strings.Repeat(turn+",", 255) + turn + "]}")
+	got, report := SanitizeClaudeMessagesForClaudeUpstream(payload, "claude")
+	if report.DroppedSignatures != 256 || gjson.GetBytes(got, "messages.255.content.0.input.signature").String() != "preserve" || gjson.GetBytes(got, "messages.255.content.0.model").Exists() {
+		b.Fatal("incorrect tool history")
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		SanitizeClaudeMessagesForClaudeUpstream(payload, "claude")
+	}
+}

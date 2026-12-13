@@ -94,7 +94,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	clientBody := body
 	var identityState codexIdentityConfuseState
 	upstreamBody, identityState := applyCodexIdentityConfuseBody(e.cfg, auth, originalPayloadSource, body)
-	reporter.SetTranslatedReasoningEffort(clientBody, to.String())
+	reporter.SetCodexWebsocketMetadata(clientBody)
 	wsHeaders = applyCodexWebsocketHeaders(ctx, wsHeaders, auth, apiKey, e.cfg, preserveNativeOutput, opts.Headers)
 	applyCodexRoutingHint(ctx, wsHeaders, auth, baseModel, upstreamBody, opts.Headers)
 	applyModelHeaderOverrides(wsHeaders, baseModel)
@@ -204,6 +204,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	}
 	restoreMultiAgentV2 := !multiAgentV2Conflict && (optimizeMultiAgentV2 || sess.isMultiAgentV2Optimized(conn))
 
+	effortUpdate := reporter.InheritCodexEffort(sess.parentEffort(conn, clientBody))
 	if errSend := writeCodexWebsocketMessage(sess, conn, wsReqBody); errSend != nil {
 		errSend = mapCodexWebsocketWriteError(sess, conn, errSend)
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
@@ -258,6 +259,8 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			})
 			recordAPIWebsocketHandshake(ctx, e.cfg, respHSRetry)
 			reporter.StartResponseTTFT()
+			reporter.SetCodexWebsocketMetadata(clientBody)
+			effortUpdate = reporter.InheritCodexEffort(sess.parentEffort(conn, clientBody))
 			if errSendRetry := writeCodexWebsocketMessage(sess, conn, wsReqBodyRetry); errSendRetry != nil {
 				errSendRetry = mapCodexWebsocketWriteError(sess, conn, errSendRetry)
 				helps.RecordAPIWebsocketError(ctx, e.cfg, "send_retry", errSendRetry)
@@ -438,6 +441,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			eventType := gjson.GetBytes(payload, "type").String()
 			nativeIncomplete := cliproxyexecutor.DownstreamWebsocket(ctx) && eventType == "response.incomplete"
 			isTerminalEvent := eventType == "response.completed" || eventType == "response.done" || eventType == "error" || nativeIncomplete
+			if isTerminalEvent && eventType != "error" {
+				sess.rememberEffort(conn, payload, effortUpdate)
+			}
 			if nativeIncomplete {
 				// An interrupted native turn is terminal without invalidating its
 				// socket or caching partial reasoning as a completed response.
@@ -657,6 +663,9 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 			eventType := gjson.GetBytes(payload, "type").String()
 			nativeIncomplete := cliproxyexecutor.DownstreamWebsocket(ctx) && eventType == "response.incomplete"
 			isTerminalEvent := eventType == "response.completed" || eventType == "response.done" || eventType == "error" || nativeIncomplete
+			if isTerminalEvent && eventType != "error" {
+				sess.rememberEffort(conn, payload, effortUpdate)
+			}
 			if nativeIncomplete {
 				// An interrupted native turn is terminal without invalidating its
 				// socket or caching partial reasoning as a completed response.

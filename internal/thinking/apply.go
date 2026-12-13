@@ -772,8 +772,19 @@ func extractCodexConfig(body []byte) ThinkingConfig {
 // configuration_update item with a reasoning.effort setting, falling back to top-level
 // reasoning.effort when no update applies.
 func extractCodexUsageConfig(body []byte) ThinkingConfig {
+	config, _ := codexUsageConfigWithSource(body)
+	return config
+}
+
+// ExtractCodexUsageEffort distinguishes a persistent update from the request baseline.
+func ExtractCodexUsageEffort(body []byte) (effort string, updated bool) {
+	config, updated := codexUsageConfigWithSource(body)
+	return reasoningEffortFromConfig(config), updated
+}
+
+func codexUsageConfigWithSource(body []byte) (ThinkingConfig, bool) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
-		return ThinkingConfig{}
+		return ThinkingConfig{}, false
 	}
 
 	if input := gjson.GetBytes(body, "input"); input.IsArray() {
@@ -782,7 +793,7 @@ func extractCodexUsageConfig(body []byte) ThinkingConfig {
 		input.ForEach(func(_, item gjson.Result) bool {
 			if item.Get("type").String() == "configuration_update" {
 				effort := item.Get("reasoning.effort")
-				if effort.Exists() {
+				if effort.Type == gjson.String {
 					val := strings.ToLower(strings.TrimSpace(effort.String()))
 					if val != "" {
 						latestEffort = val
@@ -795,14 +806,14 @@ func extractCodexUsageConfig(body []byte) ThinkingConfig {
 		if found {
 			switch latestEffort {
 			case "none":
-				return ThinkingConfig{Mode: ModeNone, Budget: 0}
+				return ThinkingConfig{Mode: ModeNone, Budget: 0}, true
 			case "auto":
-				return ThinkingConfig{Mode: ModeAuto, Budget: -1}
+				return ThinkingConfig{Mode: ModeAuto, Budget: -1}, true
 			default:
-				return ThinkingConfig{Mode: ModeLevel, Level: ThinkingLevel(latestEffort)}
+				return ThinkingConfig{Mode: ModeLevel, Level: ThinkingLevel(latestEffort)}, true
 			}
 		}
 	}
 
-	return extractCodexConfig(body)
+	return extractCodexConfig(body), false
 }
