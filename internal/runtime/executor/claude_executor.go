@@ -122,6 +122,20 @@ func sanitizeClaudeMessagesForClaudeUpstreamWithDebug(ctx context.Context, body 
 	return helps.NormalizeClaudeToolCallIDs(sanitizeClaudeWebSearchDomains(sanitized))
 }
 
+// limitClaudeCallerCache compares breakpoints after applying the same
+// deterministic tool repairs as dispatch. Otherwise an adjusted ID, model
+// suffix or empty domain list makes the caller's own block look injected.
+// Only the comparison copy is normalized. Never copy marks by position or
+// restore blocks removed by payload rules.
+func limitClaudeCallerCache(original, body []byte) ([]byte, error) {
+	if bytes.Contains(original, []byte("cache_control")) || bytes.Contains(original, []byte(`\u`)) {
+		original = helps.NormalizeClaudeAdvisorToolModels(original)
+		original = sanitizeClaudeWebSearchDomains(original)
+		original = helps.NormalizeClaudeToolCallIDs(original)
+	}
+	return helps.LimitClaudeCacheControls(original, body)
+}
+
 // sanitizeClaudeWebSearchDomains removes empty allowed_domains/blocked_domains
 // arrays from built-in web_search tools. Some clients (e.g. litellm) emit an
 // empty array instead of omitting the field, and Anthropic rejects it with

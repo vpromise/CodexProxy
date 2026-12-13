@@ -292,7 +292,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	body = controls.restoreForUpstream(body)
 	if callerCache {
 		var errCache error
-		body, errCache = helps.LimitClaudeCacheControls(originalPayload, body)
+		body, errCache = limitClaudeCallerCache(originalPayload, body)
 		if errCache != nil {
 			return cliproxyexecutor.Response{}, errCache
 		}

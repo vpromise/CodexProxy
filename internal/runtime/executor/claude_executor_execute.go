@@ -331,7 +331,7 @@ func (e *ClaudeExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, r
 	}
 	bodyForUpstream = controls.restoreForUpstream(bodyForUpstream)
 	if callerCache {
-		bodyForUpstream, err = helps.LimitClaudeCacheControls(originalPayload, bodyForUpstream)
+		bodyForUpstream, err = limitClaudeCallerCache(originalPayload, bodyForUpstream)
 		if err != nil {
 			return resp, err
 		}

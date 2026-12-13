@@ -731,3 +731,43 @@ type TestUsageExecutor struct{}
 func (TestUsageExecutor) Identifier() string {
 	return "test-provider"
 }
+
+func TestClaudeCacheUsageSplitAndSparseUpdates(t *testing.T) {
+	const start = `{"input_tokens":2,"cache_read_input_tokens":1397,"cache_creation":{"ephemeral_5m_input_tokens":120,"ephemeral_1h_input_tokens":36},"output_tokens":9}`
+	detail := ParseClaudeUsage([]byte(`{"usage":` + start + `}`))
+	if detail.CacheCreationTokens != 156 || detail.TotalTokens != 1564 {
+		t.Errorf("initial writes=%d total=%d", detail.CacheCreationTokens, detail.TotalTokens)
+	}
+	var b StreamUsageBuffer
+	b.ObserveClaudeStream([]byte(`data: {"type":"message_start","message":{"usage":` + start + `}}`))
+	for _, tc := range []struct {
+		delta       string
+		read, write int64
+	}{
+		{`{"output_tokens":10}`, 1397, 156},
+		{`{"cache_read_input_tokens":null,"cache_creation_input_tokens":"invalid"}`, 1397, 156},
+		{`{"cache_creation_input_tokens":201,"cache_creation":{"ephemeral_5m_input_tokens":5}}`, 1397, 201},
+		{`{"cache_read_input_tokens":0,"cache_creation_input_tokens":0}`, 0, 0},
+	} {
+		b.ObserveClaudeStream([]byte(`data: {"type":"message_delta","usage":` + tc.delta + `}`))
+		d, ok := b.Detail()
+		if !ok || d.CacheReadTokens != tc.read || d.CacheCreationTokens != tc.write || d.TotalTokens != 12+tc.read+tc.write {
+			t.Errorf("%s: read=%d write=%d total=%d", tc.delta, d.CacheReadTokens, d.CacheCreationTokens, d.TotalTokens)
+		}
+	}
+}
+
+func TestClaudeCacheUsageRejectsInvalidLifetimeTotals(t *testing.T) {
+	for _, bad := range []string{
+		`{"ephemeral_5m_input_tokens":-1,"ephemeral_1h_input_tokens":40}`,
+		`{"ephemeral_5m_input_tokens":0.5}`,
+		`{"ephemeral_5m_input_tokens":9223372036854775807,"ephemeral_1h_input_tokens":1}`,
+	} {
+		var b StreamUsageBuffer
+		b.ObserveClaudeStream([]byte(`data: {"type":"message_start","message":{"usage":{"cache_creation_input_tokens":77}}}`))
+		b.ObserveClaudeStream([]byte(`data: {"type":"message_delta","usage":{"cache_creation":` + bad + `}}`))
+		if d, ok := b.Detail(); !ok || d.CacheCreationTokens != 77 {
+			t.Errorf("invalid split %s replaced the last valid sample", bad)
+		}
+	}
+}

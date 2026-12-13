@@ -238,8 +238,8 @@ func TestClaudeCallerManagedCachePool(t *testing.T) {
 
 func TestClaudeCallerCachePrefixStableOnToolContinuation(t *testing.T) {
 	ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
-	for _, model := range []string{"claude-fable-5-2", "claude-opus-5-5"} {
-		for _, field := range []string{"messages.0.content.0.cache_control", "tools.0.cache_control", "system.0.cache_control"} {
+	for _, model := range []string{"claude-fable-5-2", "claude-opus-5", "claude-sonnet-5", "claude-opus-5-5", "claude-sonnet-5-5"} {
+		for _, field := range []string{"messages.0.content.0.cache_control", "tools.0.cache_control", "system.0.cache_control", "cache_control"} {
 			t.Run(model+"/"+field, func(t *testing.T) {
 				second, _ := sjson.SetBytes(buildThinkingHistoryPayload(t, []string{"signed-history"}, "question"), "model", model)
 				second, _ = sjson.SetRawBytes(second, "system", []byte(`[{"type":"text","text":"Client instructions."}]`))
@@ -262,7 +262,7 @@ func TestClaudeCallerCachePrefixStableOnToolContinuation(t *testing.T) {
 						if len(system) == 0 || system[len(system)-1].Raw != gjson.GetBytes(first, "system.0").Raw {
 							t.Errorf("%s turn %d changed caller system block", path, i)
 						}
-						for _, k := range []string{"messages.0", "tools"} {
+						for _, k := range []string{"messages.0", "tools", "cache_control"} {
 							if gjson.GetBytes(up.body, k).Raw != gjson.GetBytes(first, k).Raw {
 								t.Errorf("%s turn %d changed %s", path, i, k)
 							}
@@ -336,5 +336,64 @@ func TestClaudeCallerCacheMeteredPrompt(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestClaudeCallerCacheOnNormalizedToolBlocks(t *testing.T) {
+	const model = "claude-opus-5"
+	const mark = `{"type":"ephemeral","ttl":"5m"}`
+	for _, tc := range []struct{ name, tool, id string }{
+		{"plain", "", "toolu_1"},
+		{"domain lists", `{"type":"web_search_20250305","name":"web_search","allowed_domains":[]}`, "toolu_1"},
+		{"advisor suffix", `{"type":"advisor_20260301","name":"advisor","model":"claude-opus-5(high)"}`, "toolu_1"},
+		{"tool call ID", "", "tool:1"},
+	} {
+		for _, path := range []string{"execute", "stream", "count"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				ex, auth, authorize := claudeOAuthPoolFixture(t, false, true)
+				body := []byte(`{"model":"claude-opus-5","messages":[{"role":"user","content":"Check"},{"role":"assistant","content":[{"type":"tool_use","name":"lookup","input":{}}]},{"role":"user","content":[{"type":"tool_result","content":"Done"}]}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`)
+				if tc.tool != "" {
+					body, _ = sjson.SetRawBytes(body, "tools.1", []byte(tc.tool))
+				}
+				body, _ = sjson.SetBytes(body, "messages.1.content.0.id", tc.id)
+				body, _ = sjson.SetBytes(body, "messages.2.content.0.tool_use_id", tc.id)
+				if path != "count" {
+					body, _ = sjson.SetBytes(body, "max_tokens", 512)
+				}
+				tool := "tools.0"
+				if gjson.GetBytes(body, "tools.1").Exists() {
+					tool = "tools.1"
+				}
+				fields := []string{tool + ".cache_control", "messages.1.content.0.cache_control", "messages.2.content.0.cache_control"}
+				for _, k := range fields {
+					body, _ = sjson.SetRawBytes(body, k, []byte(mark))
+				}
+				up := &midSystemUpstream{}
+				err := runFinalThinkingExecutor(path, ex, authorize(up.context(t, nil)), auth, cliproxyexecutor.Request{Model: model, Payload: body})
+				if err != nil || !up.called {
+					t.Fatalf("dispatch %v %v", up.called, err)
+				}
+				for _, k := range fields {
+					if gjson.GetBytes(up.body, k).Raw != mark {
+						t.Errorf("lost caller breakpoint %s", k)
+					}
+				}
+				if gjson.GetBytes(up.body, "messages.1.content.0.id").String() != gjson.GetBytes(up.body, "messages.2.content.0.tool_use_id").String() {
+					t.Error("unpaired tool history")
+				}
+			})
+		}
+	}
+}
+
+func TestCallerCacheRejectsChangedToolAndExtraMark(t *testing.T) {
+	original := []byte(`{"tools":[{"type":"web_search_20250305","name":"web_search","allowed_domains":[],"cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":[{"type":"text","text":"Hello"}]}]}`)
+	converted := []byte(`{"tools":[{"type":"web_search_20250305","name":"web_search","allowed_domains":["example.org"],"cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":[{"type":"text","text":"Hello","cache_control":{"type":"ephemeral"}}]}]}`)
+	got, err := limitClaudeCallerCache(original, converted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if countCacheControls(got) != 0 || gjson.GetBytes(got, "tools.0.allowed_domains.0").String() != "example.org" {
+		t.Error("cache normalization changed tool policy or retained an unrequested breakpoint")
 	}
 }

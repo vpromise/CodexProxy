@@ -58,17 +58,17 @@ func (u *claudeUsageTokens) Merge(usage gjson.Result) {
 		return
 	}
 	u.HasUsage = true
-	if inputTokens := usage.Get("input_tokens"); inputTokens.Exists() {
-		u.InputTokens = inputTokens.Int()
+	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("input_tokens")); ok {
+		u.InputTokens = n
 	}
-	if outputTokens := usage.Get("output_tokens"); outputTokens.Exists() {
-		u.OutputTokens = outputTokens.Int()
+	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("output_tokens")); ok {
+		u.OutputTokens = n
 	}
-	if cacheCreationInputTokens := usage.Get("cache_creation_input_tokens"); cacheCreationInputTokens.Exists() {
-		u.CacheCreationInputTokens = cacheCreationInputTokens.Int()
+	if n, ok := translatorcommon.ClaudeCacheWrites(usage); ok {
+		u.CacheCreationInputTokens = n
 	}
-	if cacheReadInputTokens := usage.Get("cache_read_input_tokens"); cacheReadInputTokens.Exists() {
-		u.CacheReadInputTokens = cacheReadInputTokens.Int()
+	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("cache_read_input_tokens")); ok {
+		u.CacheReadInputTokens = n
 	}
 	if value, ok := translatorcommon.ClaudeThinkingTokens(usage); ok {
 		u.ThinkingTokens = value

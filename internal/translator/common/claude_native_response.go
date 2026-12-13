@@ -3,6 +3,7 @@ package common
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"strconv"
 
 	"github.com/tidwall/gjson"
@@ -12,12 +13,44 @@ import (
 // ClaudeThinkingTokens distinguishes a reported zero from a missing or malformed
 // counter. Only a valid cumulative value replaces an earlier stream sample.
 func ClaudeThinkingTokens(usage gjson.Result) (int64, bool) {
-	tokens := usage.Get("output_tokens_details.thinking_tokens")
+	return ClaudeUsageCounter(usage.Get("output_tokens_details.thinking_tokens"))
+}
+
+// ClaudeUsageCounter accepts cumulative token counters, including a real zero.
+// Invalid or absent samples must not silently reset earlier observations.
+func ClaudeUsageCounter(tokens gjson.Result) (int64, bool) {
 	if tokens.Type != gjson.Number {
 		return 0, false
 	}
 	value, err := strconv.ParseInt(tokens.Raw, 10, 64)
 	return value, err == nil && value >= 0
+}
+
+// ClaudeCacheWrites uses the aggregate when present. A lifetime breakdown
+// describes the same writes, not additional tokens to add to the aggregate.
+func ClaudeCacheWrites(usage gjson.Result) (int64, bool) {
+	if total := usage.Get("cache_creation_input_tokens"); total.Exists() {
+		return ClaudeUsageCounter(total)
+	}
+	split := usage.Get("cache_creation")
+	if !split.IsObject() {
+		return 0, false
+	}
+	var total int64
+	found := false
+	for _, key := range []string{"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"} {
+		v := split.Get(key)
+		if !v.Exists() {
+			continue
+		}
+		n, ok := ClaudeUsageCounter(v)
+		if !ok || n > math.MaxInt64-total {
+			return 0, false
+		}
+		found = true
+		total += n
+	}
+	return total, found
 }
 
 // ClaudeMessagesJSONToSSE adapts a native Messages response for the existing SSE

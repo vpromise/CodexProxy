@@ -70,3 +70,28 @@ func TestClaudeNativeResponseNonStreamModelAndContent(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeConvertedCacheUsage(t *testing.T) {
+	const start = `data: {"type":"message_start","message":{"id":"msg_cache","usage":{"input_tokens":2,"cache_read_input_tokens":1397,"cache_creation":{"ephemeral_5m_input_tokens":120,"ephemeral_1h_input_tokens":36}}}}`
+	for _, tc := range []struct {
+		name, delta string
+		input, read int64
+	}{
+		{"split only", "", 1555, 1397},
+		{"invalid delta", `,"cache_read_input_tokens":null,"cache_creation_input_tokens":-1`, 1555, 1397},
+		{"zero", `,"cache_read_input_tokens":0,"cache_creation_input_tokens":0`, 2, 0},
+		{"total wins", `,"cache_creation_input_tokens":156,"cache_creation":{"ephemeral_5m_input_tokens":120}`, 1555, 1397},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(start + "\n" + `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9` + tc.delta + `}}` + "\n" + `data: {"type":"message_stop"}`)
+			a := chat.ConvertClaudeResponseToOpenAINonStream(t.Context(), "", nil, nil, data, nil)
+			b := responses.ConvertClaudeResponseToOpenAIResponsesNonStream(t.Context(), "", nil, nil, data, nil)
+			for key, raw := range map[string][]byte{"prompt_tokens": a, "input_tokens": b} {
+				u := gjson.GetBytes(raw, "usage")
+				if u.Get(key).Int() != tc.input || u.Get(key+"_details.cached_tokens").Int() != tc.read || u.Get("total_tokens").Int() != tc.input+9 {
+					t.Errorf("%s: %s", key, u.Raw)
+				}
+			}
+		})
+	}
+}

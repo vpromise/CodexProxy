@@ -15,6 +15,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 	internallogging "github.com/router-for-me/CLIProxyAPI/v7/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
+	translatorcommon "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/common"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/usage"
 	"github.com/tidwall/gjson"
@@ -518,28 +519,7 @@ func (b *StreamUsageBuffer) ObserveClaudeStream(line []byte) {
 	if !node.Exists() {
 		return
 	}
-	detail := b.detail
-	for _, field := range []struct {
-		path string
-		dest *int64
-	}{
-		{"input_tokens", &detail.InputTokens},
-		{"output_tokens", &detail.OutputTokens},
-		{"cache_read_input_tokens", &detail.CacheReadTokens},
-		{"cache_creation_input_tokens", &detail.CacheCreationTokens},
-	} {
-		if value := node.Get(field.path); value.Exists() {
-			*field.dest = value.Int()
-		}
-	}
-	if reasoning := firstExistingUsageNode(node, "output_tokens_details.thinking_tokens", "output_tokens_details.reasoning_tokens", "thinking_tokens"); reasoning.Exists() {
-		detail.ReasoningTokens = reasoning.Int()
-	}
-	merged := claudeUsageDetail(detail.InputTokens, detail.OutputTokens, detail.CacheReadTokens, detail.CacheCreationTokens, detail.ReasoningTokens)
-	if speed := node.Get("speed"); speed.Type == gjson.String {
-		merged.ResponseServiceTier = strings.TrimSpace(speed.String())
-	}
-	b.Observe(merged, true)
+	b.Observe(mergeClaudeUsageNode(b.detail, node), true)
 }
 
 // Publish emits the latest observed usage detail, if any.
@@ -756,18 +736,30 @@ func claudeStreamUsageNode(line []byte) gjson.Result {
 }
 
 func parseClaudeUsageNode(usageNode gjson.Result) usage.Detail {
-	cacheReadTokens := usageNode.Get("cache_read_input_tokens").Int()
-	cacheCreationTokens := usageNode.Get("cache_creation_input_tokens").Int()
-	rawOutputTokens := usageNode.Get("output_tokens").Int()
-	// Anthropic reports thinking as a subset of output_tokens. Prefer the official
-	// nested field, then fall back to legacy aliases used by some gateways.
-	reasoningNode := firstExistingUsageNode(
-		usageNode,
-		"output_tokens_details.thinking_tokens",
-		"output_tokens_details.reasoning_tokens",
-		"thinking_tokens",
-	)
-	detail := claudeUsageDetail(usageNode.Get("input_tokens").Int(), rawOutputTokens, cacheReadTokens, cacheCreationTokens, reasoningNode.Int())
+	return mergeClaudeUsageNode(usage.Detail{}, usageNode)
+}
+
+func mergeClaudeUsageNode(prev usage.Detail, usageNode gjson.Result) usage.Detail {
+	for _, field := range []struct {
+		path string
+		dest *int64
+	}{
+		{"input_tokens", &prev.InputTokens},
+		{"output_tokens", &prev.OutputTokens},
+		{"cache_read_input_tokens", &prev.CacheReadTokens},
+	} {
+		if value, ok := translatorcommon.ClaudeUsageCounter(usageNode.Get(field.path)); ok {
+			*field.dest = value
+		}
+	}
+	if value, ok := translatorcommon.ClaudeCacheWrites(usageNode); ok {
+		prev.CacheCreationTokens = value
+	}
+	reasoning := firstExistingUsageNode(usageNode, "output_tokens_details.thinking_tokens", "output_tokens_details.reasoning_tokens", "thinking_tokens")
+	if value, ok := translatorcommon.ClaudeUsageCounter(reasoning); ok {
+		prev.ReasoningTokens = value
+	}
+	detail := claudeUsageDetail(prev.InputTokens, prev.OutputTokens, prev.CacheReadTokens, prev.CacheCreationTokens, prev.ReasoningTokens)
 	// Record the actual response speed without inferring it from the request.
 	if speed := usageNode.Get("speed"); speed.Type == gjson.String {
 		detail.ResponseServiceTier = strings.TrimSpace(speed.String())
