@@ -47,6 +47,7 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
 	if errTranslate != nil {
 		return resp, errTranslate
 	}
+	originalTranslated, body = helps.NormalizeCodexAudioPair(baseURL, originalTranslated, body)
 
 	body = helps.NormalizeCodexOutputBudget(body)
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
@@ -226,6 +227,7 @@ func (e *CodexExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.A
 	if errTranslate != nil {
 		return resp, errTranslate
 	}
+	originalTranslated, body = helps.NormalizeCodexAudioPair(baseURL, originalTranslated, body)
 
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
 	if err != nil {

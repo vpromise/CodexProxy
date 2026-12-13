@@ -106,14 +106,17 @@ func TestCodexClientModelsResponse_InputModalitiesFromRegistry(t *testing.T) {
 		t.Fatal("expected codex entry for mixed-modalities model")
 	}
 	mixedModalities, ok := mixedEntry["input_modalities"].([]any)
-	if !ok || len(mixedModalities) != 2 {
-		t.Fatalf("mixed input_modalities = %#v, want [text image]", mixedEntry["input_modalities"])
+	if !ok || len(mixedModalities) != 3 {
+		t.Fatalf("mixed input_modalities = %#v, want [text image audio]", mixedEntry["input_modalities"])
 	}
 	if got, _ := mixedModalities[0].(string); got != "text" {
 		t.Fatalf("mixed input_modalities[0] = %q, want text", got)
 	}
 	if got, _ := mixedModalities[1].(string); got != "image" {
 		t.Fatalf("mixed input_modalities[1] = %q, want image", got)
+	}
+	if mixedModalities[2] != "audio" {
+		t.Fatalf("declared audio missing: %v", mixedModalities)
 	}
 	if got, ok := mixedEntry["supports_image_detail_original"].(bool); !ok || got {
 		t.Fatalf("mixed supports_image_detail_original = %#v, want false for non-Codex route", mixedEntry["supports_image_detail_original"])
@@ -623,6 +626,38 @@ func TestCodexClientModesDoNotLeakThroughFallback(t *testing.T) {
 			case "ultra", "persistent":
 				t.Errorf("%s inherited undeclared mode %v", id, level)
 			}
+		}
+	}
+}
+
+func TestCodexModalitiesRequireAllRoutes(t *testing.T) {
+	const model = "audio-test-model"
+	reg := registry.GetGlobalRegistry()
+	for _, provider := range []string{"first", "second"} {
+		modes := []string{"audio", "text", "video"}
+		if provider == "second" {
+			modes = []string{"image", "text"}
+		}
+		reg.RegisterClient("audio-"+provider, provider, []*registry.ModelInfo{{ID: model, Type: provider, SupportedInputModalities: modes}})
+		t.Cleanup(func() { reg.UnregisterClient("audio-" + provider) })
+	}
+	for _, tc := range []struct {
+		providers []string
+		want      string
+	}{
+		{[]string{"first"}, `["text","audio"]`}, {[]string{"second", "first"}, `["text"]`}, {[]string{"first", "second"}, `["text"]`}, {[]string{"first", "missing"}, `["text"]`},
+	} {
+		res := BuildResponse([]map[string]any{{"id": model}}, func(string) []string { return tc.providers }, false)
+		got, _ := json.Marshal(res["models"].([]map[string]any)[0]["input_modalities"])
+		if string(got) != tc.want {
+			t.Errorf("%v: got %s want %s", tc.providers, got, tc.want)
+		}
+	}
+	for _, id := range []string{"gpt-6-astra", model} {
+		entry := BuildResponse([]map[string]any{{"id": id, "supportedInputModalities": []any{"audio", "video", "audio"}}}, nil, false)["models"].([]map[string]any)[0]
+		got, _ := json.Marshal(entry["input_modalities"])
+		if string(got) != `["audio"]` || entry["supports_image_detail_original"] != nil {
+			t.Errorf("explicit modality mismatch: %s", got)
 		}
 	}
 }

@@ -92,6 +92,7 @@ func buildCodexClientModels(models []map[string]any, providersForModel Providers
 			applyCodexClientMaxContextLengthOverride(entry, model)
 			applyCodexClientMaxTokens(entry, model)
 			applyCodexClientSearchToolSupport(entry, id, true, providersForModel)
+			applyCodexClientModalities(entry, id, model, providersForModel)
 			applyCodexClientImageDetailSupport(entry, id, true, providersForModel)
 			thinking, _ := model["thinking"].(*registry.ThinkingSupport)
 			if thinking == nil {
@@ -120,6 +121,7 @@ func buildCodexClientModels(models []map[string]any, providersForModel Providers
 		applyCodexClientModelMetadata(entry, id, model, optimizeMultiAgentV2, clientVersion)
 		applyCodexClientMaxTokens(entry, model)
 		applyCodexClientSearchToolSupport(entry, id, false, providersForModel)
+		applyCodexClientModalities(entry, id, model, providersForModel)
 		applyCodexClientImageDetailSupport(entry, id, false, providersForModel)
 		sanitizeCodexClientReasoningMetadata(entry, clientVersion)
 		applyCodexClientVisibilityOverride(entry, id)
@@ -300,8 +302,6 @@ func applyCodexClientModelMetadata(entry map[string]any, id string, model map[st
 			entry["visibility"] = "hide"
 			delete(entry, "input_modalities")
 			delete(entry, "supports_image_detail_original")
-		} else {
-			applyCodexClientInputModalitiesMetadata(entry, info.SupportedInputModalities)
 		}
 	}
 	thinking, _ := model["thinking"].(*registry.ThinkingSupport)
@@ -379,34 +379,75 @@ func applyCodexClientImageDetailSupport(entry map[string]any, id string, templat
 	entry["supports_image_detail_original"] = false
 }
 
-func applyCodexClientInputModalitiesMetadata(entry map[string]any, modalities []string) {
-	if len(modalities) == 0 {
-		return
+// Only advertise inputs that every route can receive. In particular, an
+// undeclared route must not acquire audio from a shared client template.
+func applyCodexClientModalities(entry map[string]any, id string, model map[string]any, providersForModel ProvidersForModelFunc) {
+	raw, ok := entry["input_modalities"].([]any)
+	if !ok {
+		return // Hosted image endpoints have no message input.
 	}
-	// Codex client only accepts text/image input modalities.
-	codexModalities := make([]any, 0, 2)
-	seen := make(map[string]struct{}, 2)
-	supportsImage := false
-	for _, raw := range modalities {
-		switch modality := strings.ToLower(strings.TrimSpace(raw)); modality {
-		case "text", "image":
-			if _, ok := seen[modality]; ok {
-				continue
+	var fallback []string
+	for _, item := range raw {
+		if value, ok := item.(string); ok && (value == "text" || value == "image") {
+			fallback = append(fallback, value)
+		}
+	}
+	providers := registry.GetGlobalRegistry().GetModelProviders(id)
+	if providersForModel != nil {
+		providers = providersForModel(id)
+	}
+	var common map[string]bool
+	intersect := func(values []string) {
+		current := make(map[string]bool, 3)
+		for _, value := range values {
+			key := strings.ToLower(strings.TrimSpace(value))
+			if common == nil || common[key] {
+				current[key] = true
 			}
-			seen[modality] = struct{}{}
-			codexModalities = append(codexModalities, modality)
-			if modality == "image" {
-				supportsImage = true
+		}
+		common = current
+	}
+	if explicit, ok := model["supportedInputModalities"].([]string); ok {
+		intersect(explicit)
+	} else if explicit, ok := model["supportedInputModalities"].([]any); ok {
+		var values []string
+		for _, value := range explicit {
+			if v, ok := value.(string); ok {
+				values = append(values, v)
+			}
+		}
+		intersect(values)
+	} else if len(providers) == 0 {
+		if info := registry.LookupModelInfo(id); info != nil && len(info.SupportedInputModalities) > 0 {
+			intersect(info.SupportedInputModalities)
+		} else {
+			intersect(fallback)
+		}
+	} else {
+		for _, provider := range providers {
+			provider = strings.TrimSpace(provider)
+			var info *registry.ModelInfo
+			if provider != "" {
+				info = registry.GetGlobalRegistry().GetModelInfo(id, provider)
+				if info == nil || len(info.SupportedInputModalities) == 0 {
+					info = registry.LookupStaticModelInfoByChannel(id, provider)
+				}
+			}
+			if info == nil || len(info.SupportedInputModalities) == 0 {
+				intersect(fallback)
+			} else {
+				intersect(info.SupportedInputModalities)
 			}
 		}
 	}
-	if len(codexModalities) == 0 {
-		return
+	modalities := make([]any, 0, 3)
+	for _, kind := range []string{"text", "image", "audio"} {
+		if common[kind] {
+			modalities = append(modalities, kind)
+		}
 	}
-	entry["input_modalities"] = codexModalities
-	if supportsImage {
-		entry["supports_image_detail_original"] = true
-	} else {
+	entry["input_modalities"] = modalities
+	if !common["image"] {
 		delete(entry, "supports_image_detail_original")
 	}
 }

@@ -56,6 +56,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	if errTranslate != nil {
 		return nil, errTranslate
 	}
+	originalTranslated, body = helps.NormalizeCodexAudioPair(baseURL, originalTranslated, body)
 
 	body = helps.NormalizeCodexOutputBudget(body)
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())
@@ -205,7 +206,7 @@ func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *clipr
 	restoreMultiAgentV2 := !multiAgentV2Conflict && (optimizeMultiAgentV2 || sess.isMultiAgentV2Optimized(conn))
 
 	effortUpdate := reporter.InheritCodexEffort(sess.parentEffort(conn, clientBody))
-	if errSend := writeCodexWebsocketMessage(sess, conn, wsReqBody); errSend != nil {
+	if errSend := writeCodexWebsocketRequest(ctx, sess, conn, closer, wsReqBody, isEphemeralSession); errSend != nil {
 		errSend = mapCodexWebsocketWriteError(sess, conn, errSend)
 		helps.RecordAPIWebsocketError(ctx, e.cfg, "send", errSend)
 		if sess != nil && !isEphemeralSession {

@@ -78,6 +78,23 @@ func writeCodexWebsocketMessage(sess *codexWebsocketSession, conn *websocket.Con
 	return writeWebsocketPayloadMessage("codex", sess, conn, payload)
 }
 
+// Cancel only a request-owned upload. Reusable sockets belong to the session.
+func writeCodexWebsocketRequest(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, closer *websocketConnectionCloser, payload []byte, ephemeral bool) error {
+	if !ephemeral || cliproxyexecutor.DownstreamWebsocket(ctx) {
+		return writeCodexWebsocketMessage(sess, conn, payload)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = closer.Close() })
+	defer stop()
+	errSend := writeCodexWebsocketMessage(sess, conn, payload)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errSend
+}
+
 func mapCodexWebsocketWriteError(sess *codexWebsocketSession, conn *websocket.Conn, err error) error {
 	if err == nil || sess == nil || conn == nil {
 		return err
@@ -250,8 +267,16 @@ func newProxyAwareWebsocketDialer(cfg *config.Config, auth *cliproxyauth.Auth, c
 			return dialer
 		}
 		dialer.Proxy = nil
-		dialer.NetDialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-			return socksDialer.Dial(network, addr)
+		dialer.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			contextDialer, ok := socksDialer.(proxy.ContextDialer)
+			if !ok {
+				return nil, errors.New("codex websockets: SOCKS5 dialer does not support cancellation")
+			}
+			conn, errDial := contextDialer.DialContext(ctx, network, addr)
+			if errDial != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return conn, errDial
 		}
 	case "http", "https":
 		dialer.Proxy = http.ProxyURL(setting.URL)

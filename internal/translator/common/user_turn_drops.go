@@ -7,10 +7,13 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// UnsupportedPartError reports a user turn emptied by an unrepresentable part.
+// UnsupportedPartError reports content that cannot be sent to the requested upstream.
 type UnsupportedPartError struct{ Type string }
 
 func (e *UnsupportedPartError) Error() string {
+	if e.Type == "video_url" {
+		return "unsupported content part: video_url"
+	}
 	return fmt.Sprintf("unsupported content part: %s (user turn has no representable content)", e.Type)
 }
 func (*UnsupportedPartError) StatusCode() int       { return 400 }
@@ -26,6 +29,14 @@ func (d *UserTurnDrops) Drop(partType string) {
 		d.turn = partType
 	}
 }
+
+// Reject records a part that cannot be dropped even if the turn has text.
+func (d *UserTurnDrops) Reject(partType string) {
+	if d != nil && d.first == "" {
+		d.first = partType
+	}
+}
+
 func (d *UserTurnDrops) EndTurn(sendable int) {
 	if d == nil {
 		return

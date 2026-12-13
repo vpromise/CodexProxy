@@ -48,6 +48,7 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
 	if errTranslate != nil {
 		return nil, errTranslate
 	}
+	originalTranslated, body = helps.NormalizeCodexAudioPair(baseURL, originalTranslated, body)
 
 	body = helps.NormalizeCodexOutputBudget(body)
 	body, err = helps.ApplyRequestThinking(body, req, opts, from.String(), to.String(), e.Identifier())

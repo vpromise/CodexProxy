@@ -1485,8 +1485,22 @@ func setupGitRemoteRepository(t *testing.T, root, defaultBranch string, branches
 	t.Helper()
 
 	remoteDir := filepath.Join(root, "remote.git")
-	if _, err := git.PlainInit(remoteDir, true); err != nil {
-		t.Fatalf("init bare remote: %v", err)
+	remote, errInit := git.PlainInit(remoteDir, true)
+	if errInit != nil {
+		t.Fatalf("init bare remote: %v", errInit)
+	}
+	// Native receive-pack must not repack test objects while go-git reads them.
+	cfg, errConfig := remote.Config()
+	if errConfig != nil {
+		t.Fatal(errConfig)
+	}
+	cfg.Raw.Section("receive").SetOption("autogc", "false")
+	cfg.Raw.Section("maintenance").SetOption("auto", "false")
+	if errSet := remote.SetConfig(cfg); errSet != nil {
+		t.Fatal(errSet)
+	}
+	if errClose := remote.Close(); errClose != nil {
+		t.Fatal(errClose)
 	}
 
 	seedDir := filepath.Join(root, "seed")
@@ -1848,5 +1862,25 @@ func assertRemoteBranchContents(t *testing.T, remoteDir, branch, wantContents st
 	}
 	if contents != wantContents {
 		t.Fatalf("remote branch %s contents = %q, want %q", branch, contents, wantContents)
+	}
+}
+
+func TestGitTestRemoteDisablesAutoMaintenance(t *testing.T) {
+	dir := setupGitRemoteRepository(t, t.TempDir(), "master", testBranchSpec{name: "master", contents: "test"})
+	repo, err := git.PlainOpen(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if errClose := repo.Close(); errClose != nil {
+			t.Error(errClose)
+		}
+	}()
+	cfg, err := repo.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Raw.Section("receive").Option("autogc") != "false" || cfg.Raw.Section("maintenance").Option("auto") != "false" {
+		t.Error("native push can still start background maintenance")
 	}
 }

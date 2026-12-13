@@ -246,6 +246,10 @@ func convertOpenAIRequestToCodex(modelName string, inputRawJSON []byte, stream b
 									contentItems = append(contentItems, part)
 								}
 							}
+						case "video_url":
+							if role == "user" {
+								drops.Reject(t)
+							}
 						case "input_audio":
 							if role == "user" {
 								audioData := it.Get("input_audio.data").String()
@@ -793,7 +797,7 @@ func buildShortNameMap(names []string) map[string]string {
 	return m
 }
 
-// ConvertOpenAIRequestToCodexChecked preserves the legacy conversion and reports emptied user turns.
+// ConvertOpenAIRequestToCodexChecked preserves the legacy conversion and reports emptied user turns and unsupported video.
 func ConvertOpenAIRequestToCodexChecked(modelName string, rawJSON []byte, stream bool) ([]byte, error) {
 	var drops translatorcommon.UserTurnDrops
 	body := convertOpenAIRequestToCodex(modelName, rawJSON, stream, &drops)

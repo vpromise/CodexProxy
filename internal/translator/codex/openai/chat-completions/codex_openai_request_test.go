@@ -1592,3 +1592,20 @@ func TestConvertOpenAIRequestToCodex_ReasoningEffortNullAndEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexRejectsVideoAlongsideText(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		in := []byte(`{"messages":[{"role":"user","content":[{"type":"text","text":"inspect"},{"type":"video_url","video_url":{"url":"https://example.invalid/a"}}]}]}`)
+		body, err := ConvertOpenAIRequestToCodexChecked("codex", in, stream)
+		scoped, ok := err.(interface {
+			StatusCode() int
+			IsRequestScoped() bool
+		})
+		if !ok || scoped.StatusCode() != 400 || !scoped.IsRequestScoped() || err.Error() != "unsupported content part: video_url" {
+			t.Errorf("checked conversion silently lost video or misreported error: %s, %v", body, err)
+		}
+		if string(body) != string(ConvertOpenAIRequestToCodex("codex", in, stream)) {
+			t.Fatal("legacy conversion changed")
+		}
+	}
+}
