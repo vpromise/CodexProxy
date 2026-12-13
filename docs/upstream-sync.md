@@ -1,6 +1,6 @@
 # Upstream sync ledger
 
-Updated: 2026-12-09 (Asia/Shanghai). This ledger records selective backports from `router-for-me/CLIProxyAPI` into `vpromise/CodexProxy`, with their source validation and GitHub publication results.
+This ledger records selective backports from `router-for-me/CLIProxyAPI` into `vpromise/CodexProxy`, with their source validation and GitHub publication results.
 
 **The reviewed upstream boundary is not a full merge boundary.** Local implementation and publication are recorded separately below. Only the selected behavior has been integrated in the indicated scope. Original upstream commits may remain outside this fork's ancestry, so GitHub's behind count is not a count of missing fixes. Published source and server deployment are separate states.
 
@@ -9,6 +9,24 @@ Updated: 2026-12-09 (Asia/Shanghai). This ledger records selective backports fro
 Maintain shared inference, protocol handling, local management and the CLI in this fork. Review upstream changes to `cmd/server` against the shared startup implementation in `sdk/command`. Keep the standalone entry point and its tests working when adapting those changes.
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
+
+## Claude usage and embedded panel follow-up
+
+The [public implementation](https://github.com/vpromise/CodexProxy/commit/1c1b84e9d9812768a1583d0fb11493e1db2ac227) is reachable on `main`. This fork-only follow-up covers [2137f0a4 through 1c1b84e9](https://github.com/vpromise/CodexProxy/compare/2137f0a492ba7b928baa251849e73ef6171fac9b...1c1b84e9d9812768a1583d0fb11493e1db2ac227). The CPA review boundary stays at v8.1.18 (`4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2`). Existing upstream decisions and client versions remain unchanged.
+
+| Commit | Scope |
+| --- | --- |
+| `461f5b9d` | Include the stage, status, failure count and retry time in formatted catalog lookup logs. |
+| `19f6f5ef` | Respect account-specific adaptive thinking support and retain reported thinking counters. |
+| `2460fff3` | Preserve caller cache marks across tool normalization and count lifetime splits when the aggregate is absent. |
+| `eaaca1ef` | Merge sparse cumulative usage and explicit corrections in native Claude, Chat Completions and Responses. |
+| `1c1b84e9` | Regenerate the embedded panel for `36799965` so changing a pool provider clears Claude-specific options. |
+
+Verified tree `44f414f5d7fd248b415219a90b7cbb2789c29f9e` with Go 1.27.4 on Darwin arm64, CGO enabled. The source manifest SHA-256 was `19c30dae1c5642d9019bff7ee7077b366650ce1de7001eec8a62197b994b031e`. The public branch head matched the pushed SHA. No push workflow or check run was reported for the implementation.
+
+- `go test -mod=readonly -count=1 ./...` passed 4,511 top-level tests in 73 packages with isolated PostgreSQL tests enabled. `go test -race -mod=readonly -count=1` passed 2,501 top-level tests across logging, the executor and its helpers, thinking, both Claude-to-OpenAI response translators, translator common, management assets and handlers, the SDK service and auth. `go build -mod=readonly -o <temporary-path> ./cmd/server` passed.
+- No command-level exclusions. Public IPv4 and external TLS capture fixtures were disabled. Two subtests requiring `127.0.0.2` skipped on this host.
+- Bun 1.3.14 with `bun install --frozen-lockfile` and `bun run verify` passed 376 tests, lint and the build. A second release-mode build matched the committed panel byte for byte, SHA-256 `f5e73b9117b25dd298e0a47d0f66022ec9cb8fbcadb75f6137413e51e37111d9`.
 
 ## Account cooldown consistency follow-up — 2026-12-09
 
