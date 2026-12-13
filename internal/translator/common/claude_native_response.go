@@ -29,18 +29,22 @@ func ClaudeUsageCounter(tokens gjson.Result) (int64, bool) {
 // ClaudeCacheWrites uses the aggregate when present. A lifetime breakdown
 // describes the same writes, not additional tokens to add to the aggregate.
 func ClaudeCacheWrites(usage gjson.Result) (int64, bool) {
-	if total := usage.Get("cache_creation_input_tokens"); total.Exists() {
+	if total := usage.Get("cache_creation_input_tokens"); total.Type != gjson.Null {
 		return ClaudeUsageCounter(total)
 	}
 	split := usage.Get("cache_creation")
-	if !split.IsObject() {
+	keys := [2]string{"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"}
+	if split.Type == gjson.Null {
+		split = usage
+		keys = [2]string{"claude_cache_creation_5_m_tokens", "claude_cache_creation_1_h_tokens"}
+	} else if !split.IsObject() {
 		return 0, false
 	}
 	var total int64
 	found := false
-	for _, key := range []string{"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"} {
+	for _, key := range keys {
 		v := split.Get(key)
-		if !v.Exists() {
+		if v.Type == gjson.Null {
 			continue
 		}
 		n, ok := ClaudeUsageCounter(v)
@@ -51,6 +55,54 @@ func ClaudeCacheWrites(usage gjson.Result) (int64, bool) {
 		total += n
 	}
 	return total, found
+}
+
+// ClaudeUsageTokens tracks cumulative counters for native accounting and both
+// OpenAI response formats. Thinking is already included in output.
+type ClaudeUsageTokens struct {
+	InputTokens, OutputTokens                      int64
+	CacheCreationInputTokens, CacheReadInputTokens int64
+	ThinkingTokens                                 int64
+	HasThinkingTokens, HasUsage                    bool
+}
+
+// Merge accepts sparse updates, including corrections to zero. Apply decreases
+// first so moving tokens from writes to reads cannot transiently overflow.
+func (u *ClaudeUsageTokens) Merge(usage gjson.Result) {
+	if !usage.IsObject() {
+		return
+	}
+	u.HasUsage = true
+	if value, ok := ClaudeThinkingTokens(usage); ok {
+		u.ThinkingTokens, u.HasThinkingTokens = value, true
+	}
+	input, hasInput := ClaudeUsageCounter(usage.Get("input_tokens"))
+	output, hasOutput := ClaudeUsageCounter(usage.Get("output_tokens"))
+	reads, hasReads := ClaudeUsageCounter(usage.Get("cache_read_input_tokens"))
+	writes, hasWrites := ClaudeCacheWrites(usage)
+	updates := [...]struct {
+		dst   *int64
+		value int64
+		valid bool
+	}{
+		{&u.InputTokens, input, hasInput},
+		{&u.OutputTokens, output, hasOutput},
+		{&u.CacheReadInputTokens, reads, hasReads},
+		{&u.CacheCreationInputTokens, writes, hasWrites},
+	}
+	remaining := int64(math.MaxInt64)
+	for _, update := range updates {
+		if update.valid && update.value < *update.dst {
+			*update.dst = update.value
+		}
+		remaining -= *update.dst
+	}
+	for _, update := range updates {
+		if increase := update.value - *update.dst; update.valid && increase > 0 && increase <= remaining {
+			*update.dst = update.value
+			remaining -= increase
+		}
+	}
 }
 
 // ClaudeMessagesJSONToSSE adapts a native Messages response for the existing SSE

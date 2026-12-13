@@ -35,13 +35,7 @@ type ConvertAnthropicResponseToOpenAIParams struct {
 }
 
 type claudeUsageTokens struct {
-	InputTokens              int64
-	OutputTokens             int64
-	CacheCreationInputTokens int64
-	CacheReadInputTokens     int64
-	ThinkingTokens           int64
-	HasThinkingTokens        bool
-	HasUsage                 bool
+	translatorcommon.ClaudeUsageTokens
 }
 
 // ToolCallAccumulator holds the state for accumulating tool call data
@@ -51,29 +45,6 @@ type ToolCallAccumulator struct {
 	Index            int
 	Arguments        strings.Builder
 	ArgumentsEmitted bool
-}
-
-func (u *claudeUsageTokens) Merge(usage gjson.Result) {
-	if !usage.Exists() {
-		return
-	}
-	u.HasUsage = true
-	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("input_tokens")); ok {
-		u.InputTokens = n
-	}
-	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("output_tokens")); ok {
-		u.OutputTokens = n
-	}
-	if n, ok := translatorcommon.ClaudeCacheWrites(usage); ok {
-		u.CacheCreationInputTokens = n
-	}
-	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("cache_read_input_tokens")); ok {
-		u.CacheReadInputTokens = n
-	}
-	if value, ok := translatorcommon.ClaudeThinkingTokens(usage); ok {
-		u.ThinkingTokens = value
-		u.HasThinkingTokens = true
-	}
 }
 
 // applyReasoningTokens maps Claude's output_tokens_details.thinking_tokens to OpenAI's

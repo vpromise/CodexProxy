@@ -1,6 +1,7 @@
 package common_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"reflect"
@@ -77,6 +78,11 @@ func TestClaudeConvertedCacheUsage(t *testing.T) {
 		name, delta string
 		input, read int64
 	}{
+		{"write becomes read", `,"cache_read_input_tokens":1553,"cache_creation_input_tokens":0`, 1555, 1553},
+		{"flat split", `,"claude_cache_creation_1_h_tokens":80`, 1479, 1397},
+		{"combined overflow", `,"cache_creation":{"ephemeral_5m_input_tokens":9223372036854775807}`, 1555, 1397},
+		{"aggregate zero wins", `,"cache_creation_input_tokens":0,"cache_creation":{"ephemeral_1h_input_tokens":36}`, 1399, 1397},
+		{"missing total with split", `,"cache_creation_input_tokens":null,"cache_creation":{"ephemeral_1h_input_tokens":80}`, 1479, 1397},
 		{"split only", "", 1555, 1397},
 		{"invalid delta", `,"cache_read_input_tokens":null,"cache_creation_input_tokens":-1`, 1555, 1397},
 		{"zero", `,"cache_read_input_tokens":0,"cache_creation_input_tokens":0`, 2, 0},
@@ -86,12 +92,34 @@ func TestClaudeConvertedCacheUsage(t *testing.T) {
 			data := []byte(start + "\n" + `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9` + tc.delta + `}}` + "\n" + `data: {"type":"message_stop"}`)
 			a := chat.ConvertClaudeResponseToOpenAINonStream(t.Context(), "", nil, nil, data, nil)
 			b := responses.ConvertClaudeResponseToOpenAIResponsesNonStream(t.Context(), "", nil, nil, data, nil)
-			for key, raw := range map[string][]byte{"prompt_tokens": a, "input_tokens": b} {
-				u := gjson.GetBytes(raw, "usage")
+			check := func(key string, u gjson.Result) {
+				t.Helper()
 				if u.Get(key).Int() != tc.input || u.Get(key+"_details.cached_tokens").Int() != tc.read || u.Get("total_tokens").Int() != tc.input+9 {
 					t.Errorf("%s: %s", key, u.Raw)
 				}
+				if key == "prompt_tokens" && u.Get("prompt_tokens_details.cache_write_tokens").Int() != tc.input-tc.read-2 {
+					t.Errorf("cache write mismatch: %s", u.Raw)
+				}
 			}
+			check("prompt_tokens", gjson.GetBytes(a, "usage"))
+			check("input_tokens", gjson.GetBytes(b, "usage"))
+
+			var chatState, responsesState any
+			var chatUsage, responsesUsage gjson.Result
+			for line := range bytes.SplitSeq(data, []byte("\n")) {
+				for _, out := range chat.ConvertClaudeResponseToOpenAI(t.Context(), "", nil, nil, line, &chatState) {
+					if gjson.GetBytes(out, "choices.#").Int() == 0 {
+						chatUsage = gjson.GetBytes(out, "usage")
+					}
+				}
+				for _, event := range responses.ConvertClaudeResponseToOpenAIResponses(t.Context(), "", nil, nil, line, &responsesState) {
+					if _, out, ok := bytes.Cut(event, []byte("data:")); ok && gjson.GetBytes(out, "type").String() == "response.completed" {
+						responsesUsage = gjson.GetBytes(out, "response.usage")
+					}
+				}
+			}
+			check("prompt_tokens", chatUsage)
+			check("input_tokens", responsesUsage)
 		})
 	}
 }

@@ -519,7 +519,8 @@ func (b *StreamUsageBuffer) ObserveClaudeStream(line []byte) {
 	if !node.Exists() {
 		return
 	}
-	b.Observe(mergeClaudeUsageNode(b.detail, node), true)
+	// A fully zeroed snapshot with speed is still a counter correction.
+	b.detail, b.ok = mergeClaudeUsageNode(b.detail, node), true
 }
 
 // Publish emits the latest observed usage detail, if any.
@@ -740,28 +741,22 @@ func parseClaudeUsageNode(usageNode gjson.Result) usage.Detail {
 }
 
 func mergeClaudeUsageNode(prev usage.Detail, usageNode gjson.Result) usage.Detail {
-	for _, field := range []struct {
-		path string
-		dest *int64
-	}{
-		{"input_tokens", &prev.InputTokens},
-		{"output_tokens", &prev.OutputTokens},
-		{"cache_read_input_tokens", &prev.CacheReadTokens},
-	} {
-		if value, ok := translatorcommon.ClaudeUsageCounter(usageNode.Get(field.path)); ok {
-			*field.dest = value
+	tokens := translatorcommon.ClaudeUsageTokens{
+		InputTokens: prev.InputTokens, OutputTokens: prev.OutputTokens,
+		CacheReadInputTokens: prev.CacheReadTokens, CacheCreationInputTokens: prev.CacheCreationTokens,
+		ThinkingTokens: prev.ReasoningTokens,
+	}
+	tokens.Merge(usageNode)
+	if !usageNode.Get("output_tokens_details.thinking_tokens").Exists() {
+		alias := firstExistingUsageNode(usageNode, "output_tokens_details.reasoning_tokens", "thinking_tokens")
+		if value, ok := translatorcommon.ClaudeUsageCounter(alias); ok {
+			tokens.ThinkingTokens = value
 		}
 	}
-	if value, ok := translatorcommon.ClaudeCacheWrites(usageNode); ok {
-		prev.CacheCreationTokens = value
-	}
-	reasoning := firstExistingUsageNode(usageNode, "output_tokens_details.thinking_tokens", "output_tokens_details.reasoning_tokens", "thinking_tokens")
-	if value, ok := translatorcommon.ClaudeUsageCounter(reasoning); ok {
-		prev.ReasoningTokens = value
-	}
-	detail := claudeUsageDetail(prev.InputTokens, prev.OutputTokens, prev.CacheReadTokens, prev.CacheCreationTokens, prev.ReasoningTokens)
+	detail := claudeUsageDetail(tokens.InputTokens, tokens.OutputTokens, tokens.CacheReadInputTokens, tokens.CacheCreationInputTokens, tokens.ThinkingTokens)
+	detail.ResponseServiceTier = prev.ResponseServiceTier
 	// Record the actual response speed without inferring it from the request.
-	if speed := usageNode.Get("speed"); speed.Type == gjson.String {
+	if speed := usageNode.Get("speed"); speed.Type == gjson.String && strings.TrimSpace(speed.String()) != "" {
 		detail.ResponseServiceTier = strings.TrimSpace(speed.String())
 	}
 	return detail

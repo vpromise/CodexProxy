@@ -771,3 +771,28 @@ func TestClaudeCacheUsageRejectsInvalidLifetimeTotals(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeCacheCorrectionWithSpeed(t *testing.T) {
+	var b StreamUsageBuffer
+	b.ObserveClaudeStream([]byte(`data: {"type":"message_start","message":{"usage":{"cache_creation_input_tokens":77}}}`))
+	b.ObserveClaudeStream([]byte(`data: {"type":"message_delta","usage":{"speed":"fast"}}`))
+	d, ok := b.Detail()
+	if !ok || d.CacheCreationTokens != 77 || d.ResponseServiceTier != "fast" {
+		t.Fatal("speed-only delta lost the cache count")
+	}
+	b.ObserveClaudeStream([]byte(`data: {"type":"message_delta","usage":{"cache_creation_input_tokens":0,"speed":"standard"}}`))
+	d, ok = b.Detail()
+	if !ok || d.CacheCreationTokens != 0 || d.CachedTokens != 0 || d.TotalTokens != 0 || d.ResponseServiceTier != "standard" {
+		t.Errorf("writes=%d cached=%d total=%d speed=%q", d.CacheCreationTokens, d.CachedTokens, d.TotalTokens, d.ResponseServiceTier)
+	}
+}
+
+func TestClaudeCacheInvalidAggregateDoesNotWrapTotal(t *testing.T) {
+	var b StreamUsageBuffer
+	b.ObserveClaudeStream([]byte(`data: {"type":"message_start","message":{"usage":{"input_tokens":2,"cache_read_input_tokens":7,"cache_creation_input_tokens":44}}}`))
+	b.ObserveClaudeStream([]byte(`data: {"type":"message_delta","usage":{"cache_creation_input_tokens":9223372036854775807,"output_tokens":5}}`))
+	d, ok := b.Detail()
+	if !ok || d.TotalTokens != 58 || d.CacheCreationTokens != 44 || d.OutputTokens != 5 {
+		t.Errorf("writes=%d output=%d total=%d", d.CacheCreationTokens, d.OutputTokens, d.TotalTokens)
+	}
+}

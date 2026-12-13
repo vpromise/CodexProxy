@@ -135,13 +135,7 @@ type claudeResponsesReasoningItem struct {
 }
 
 type claudeResponsesUsageTokens struct {
-	ThinkingTokens           int64
-	HasThinkingTokens        bool
-	InputTokens              int64
-	OutputTokens             int64
-	CacheCreationInputTokens int64
-	CacheReadInputTokens     int64
-	HasUsage                 bool
+	translatorcommon.ClaudeUsageTokens
 }
 
 var dataTag = []byte("data:")
@@ -171,29 +165,6 @@ func claudeReasoningCarrier(contentBlock gjson.Result) string {
 		return signature.String()
 	}
 	return ""
-}
-
-func (u *claudeResponsesUsageTokens) Merge(usage gjson.Result) {
-	if !usage.Exists() {
-		return
-	}
-	u.HasUsage = true
-	if value, ok := translatorcommon.ClaudeThinkingTokens(usage); ok {
-		u.ThinkingTokens = value
-		u.HasThinkingTokens = true
-	}
-	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("input_tokens")); ok {
-		u.InputTokens = n
-	}
-	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("output_tokens")); ok {
-		u.OutputTokens = n
-	}
-	if n, ok := translatorcommon.ClaudeCacheWrites(usage); ok {
-		u.CacheCreationInputTokens = n
-	}
-	if n, ok := translatorcommon.ClaudeUsageCounter(usage.Get("cache_read_input_tokens")); ok {
-		u.CacheReadInputTokens = n
-	}
 }
 
 func (u claudeResponsesUsageTokens) reasoningTokens(summaryBytes int) int64 {
