@@ -55,6 +55,7 @@ func (*homeResponsesWebsocketDispatcher) AbortAmbiguousDispatch() {}
 
 type homeResponsesWebsocketExecutor struct {
 	calls    atomic.Int32
+	turnIDs  []string
 	metadata []map[string]any
 	mu       sync.Mutex
 }
@@ -65,9 +66,10 @@ func (*homeResponsesWebsocketExecutor) Execute(context.Context, *coreauth.Auth, 
 	return coreexecutor.Response{}, errors.New("not implemented")
 }
 
-func (e *homeResponsesWebsocketExecutor) ExecuteStream(_ context.Context, _ *coreauth.Auth, _ coreexecutor.Request, opts coreexecutor.Options) (*coreexecutor.StreamResult, error) {
+func (e *homeResponsesWebsocketExecutor) ExecuteStream(ctx context.Context, _ *coreauth.Auth, _ coreexecutor.Request, opts coreexecutor.Options) (*coreexecutor.StreamResult, error) {
 	e.calls.Add(1)
 	e.mu.Lock()
+	e.turnIDs = append(e.turnIDs, requestlogging.GetRequestID(ctx))
 	e.metadata = append(e.metadata, maps.Clone(opts.Metadata))
 	e.mu.Unlock()
 	if lifecycle, ok := opts.ExecutionLifecycle.(interface{ Retain() }); ok {
@@ -105,12 +107,13 @@ func TestResponsesWebsocketHomeSelectedAuthCallbackPinsAndReusesFirstSelection(t
 	base := handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager)
 	h := NewOpenAIResponsesAPIHandler(base)
 	router := gin.New()
+	router.Use(requestlogging.GinLogrusLogger())
 	router.GET("/v1/responses/ws", h.ResponsesWebsocket)
 	server := httptest.NewServer(router)
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/v1/responses/ws"
-	conn, _, errDial := websocket.DefaultDialer.Dial(wsURL, nil)
+	conn, handshake, errDial := websocket.DefaultDialer.Dial(wsURL, nil)
 	if errDial != nil {
 		t.Fatalf("dial websocket: %v", errDial)
 	}
@@ -147,8 +150,13 @@ func TestResponsesWebsocketHomeSelectedAuthCallbackPinsAndReusesFirstSelection(t
 	}
 
 	executor.mu.Lock()
+	turnIDs := append([]string(nil), executor.turnIDs...)
 	metadata := append([]map[string]any(nil), executor.metadata...)
 	executor.mu.Unlock()
+	prefix := handshake.Header.Get("X-CodexProxy-Create-Id-Prefix")
+	if prefix == "" || len(turnIDs) != 2 || turnIDs[0] != prefix+"1" || turnIDs[1] != prefix+"2" {
+		t.Fatalf("unexpected per-turn correlation IDs %v, prefix %q", turnIDs, prefix)
+	}
 	if len(metadata) != 2 {
 		t.Fatalf("executor metadata calls = %d, want 2", len(metadata))
 	}

@@ -255,7 +255,16 @@ func truncateWebsocketCloseReason(reason string, maxBytes int) string {
 // It accepts `response.create` and `response.append` requests and streams
 // response events back as JSON websocket text messages.
 func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
-	conn, err := responsesWebsocketUpgrader.Upgrade(c.Writer, c.Request, websocketUpgradeHeaders(c.Request))
+	headers := websocketUpgradeHeaders(c.Request)
+	// The gateway can correlate usage without injecting fields into model requests.
+	// Only response.create frames count, starting at one, including rejected creates.
+	var createPrefix string
+	var creates uint64
+	if id := logging.GetRequestID(c.Request.Context()); id != "" {
+		createPrefix = id + "-ws-"
+		headers.Set("X-CodexProxy-Create-Id-Prefix", createPrefix)
+	}
+	conn, err := responsesWebsocketUpgrader.Upgrade(c.Writer, c.Request, headers)
 	if err != nil {
 		return
 	}
@@ -417,6 +426,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		wsTimelineLog.BeginRequest()
 		wsTimelineLog.Append("request", payload, time.Now())
 
+		var turnID string
+		if createPrefix != "" && gjson.GetBytes(payload, "type").String() == wsRequestTypeCreate {
+			creates++
+			turnID = fmt.Sprintf("%s%d", createPrefix, creates)
+		}
 		explicitRequestModelName := strings.TrimSpace(gjson.GetBytes(payload, "model").String())
 		requestModelName := explicitRequestModelName
 		if requestModelName == "" {
@@ -432,6 +446,9 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 			continue
 		}
 		executionParent := context.WithValue(c.Request.Context(), "gin", c)
+		if turnID != "" {
+			executionParent = logging.WithRequestID(executionParent, turnID)
+		}
 		executionParent = h.AuthManager.NewAccessRequest(executionParent)
 		if errAccess := coreauth.AccessScopeFromContext(executionParent).Error(); errAccess != nil {
 			if _, errWrite := writeResponsesWebsocketError(writer, wsTimelineLog, &interfaces.ErrorMessage{StatusCode: http.StatusForbidden, Error: errAccess}); errWrite != nil {
