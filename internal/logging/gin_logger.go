@@ -53,6 +53,8 @@ func ginLogrusLogger(generateRequestID func() (string, error)) gin.HandlerFunc {
 			} else {
 				requestID = generatedID
 				SetGinRequestID(c, requestID)
+				// Return the same server-generated ID sent to the usage queue.
+				c.Header("X-CodexProxy-Request-Id", requestID)
 				ctx := WithRequestID(c.Request.Context(), requestID)
 				c.Request = c.Request.WithContext(ctx)
 			}

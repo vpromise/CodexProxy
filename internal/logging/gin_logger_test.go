@@ -147,3 +147,20 @@ func TestGinLogrusLoggerAddsRequestIDForCodexBackend(t *testing.T) {
 		t.Fatalf("expected Gin request ID %q to match context request ID %q", requestIDFromGin, requestIDFromContext)
 	}
 }
+
+func TestResponseCorrelatesWithUsageOnError(t *testing.T) {
+	engine := gin.New()
+	engine.Use(GinLogrusLogger())
+	var id string
+	engine.POST("/v1/messages", func(c *gin.Context) {
+		id = GetRequestID(c.Request.Context())
+		c.AbortWithStatus(429)
+	})
+	req := httptest.NewRequest("POST", "/v1/messages", nil)
+	req.Header.Set("X-CodexProxy-Request-Id", "spoof")
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	if id == "" || id == "spoof" || w.Header().Get("X-CodexProxy-Request-Id") != id {
+		t.Fatal("missing or untrusted request ID")
+	}
+}
