@@ -151,6 +151,8 @@ func selfServiceList(dir string) ([]*selfServiceRecord, error) {
 	return records, nil
 }
 
+var errInvitationExpired = errors.New("invitation expired")
+
 func selfServiceAuthenticate(dir, token string) (*selfServiceRecord, error) {
 	id, secret, ok := strings.Cut(token, ".")
 	if !ok || len(secret) != 64 {
@@ -165,8 +167,11 @@ func selfServiceAuthenticate(dir, token string) (*selfServiceRecord, error) {
 	if err != nil || subtle.ConstantTimeCompare(expected, digest[:]) != 1 {
 		return nil, os.ErrNotExist
 	}
-	if record.Status == "revoked" || !time.Now().Before(record.ExpiresAt) {
+	if record.Status == "revoked" {
 		return nil, os.ErrNotExist
+	}
+	if !time.Now().Before(record.ExpiresAt) {
+		return nil, errInvitationExpired
 	}
 	return record, nil
 }

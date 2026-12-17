@@ -53,6 +53,23 @@ func (s EnrollmentStore) DeleteInvitation(c *gin.Context, owns func(*EnrollmentR
 	deleteSelfServiceInvitation(c, s.dir, owns)
 }
 
+// DeleteTerminalEnrollment keeps the standalone delete API unchanged. The managed
+// node must independently confirm that an accepted account has actually gone.
+func (s EnrollmentStore) DeleteTerminalEnrollment(c *gin.Context, owns, removed func(*EnrollmentRecord) bool) {
+	deleteEnrollmentIf(c, s.dir, owns, func(r *EnrollmentRecord) bool {
+		if r.Console == nil || owns == nil || len(r.Credentials) != 0 {
+			return false
+		}
+		switch r.DisplayStatus() {
+		case "revoked", "expired", "failed", "rejected":
+			return r.FileName == ""
+		case "accepted":
+			return removed != nil && removed(r)
+		}
+		return false
+	})
+}
+
 // Invite checks capacity and uniqueness and returns the one-time bearer only after a successful write.
 func (s EnrollmentStore) Invite(row *EnrollmentRecord) (string, error) {
 	selfServiceMu.Lock()

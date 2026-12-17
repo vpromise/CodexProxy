@@ -462,3 +462,125 @@ func TestForeignManagedEnrollmentPreserved(t *testing.T) {
 		})
 	}
 }
+
+func TestSelfServiceOAuthRenewExpiredFlow(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		t.Run(provider, func(t *testing.T) {
+			h := intakeTestHandler(t)
+			h.selfServiceExchange = intakeMockExchange
+			token, r, dir := intakeInvite(t, h, provider)
+			before := intakeStart(t, h, token, r, dir)
+			repeat := intakeStart(t, h, token, r, dir)
+			if repeat.AuthURL != before.AuthURL || !repeat.FlowExpiresAt.Equal(before.FlowExpiresAt) {
+				t.Fatal("active flow changed")
+			}
+			before.FlowExpiresAt = time.Now().Add(-time.Minute)
+			if err := selfServiceWrite(dir, before); err != nil {
+				t.Fatal(err)
+			}
+			session := intakeRequest(t, h.GetSelfServiceOAuth, token, "{}", "")
+			var info struct {
+				Expires time.Time `json:"flow_expires_at"`
+				Hash    string    `json:"state_sha256"`
+			}
+			if err := json.Unmarshal(session.Body.Bytes(), &info); err != nil || !info.Expires.Equal(before.FlowExpiresAt) || info.Hash != "" {
+				t.Fatal("missing expired deadline or stale state hash")
+			}
+			submit := func(body string, status int, code string) {
+				t.Helper()
+				resp := intakeRequest(t, h.CompleteSelfServiceOAuth, token, body, "")
+				var result struct {
+					Code string `json:"code"`
+				}
+				if err := json.Unmarshal(resp.Body.Bytes(), &result); err != nil || status != resp.Code || result.Code != code {
+					t.Fatalf("got status=%d code=%s", resp.Code, result.Code)
+				}
+			}
+			submit(intakeCompleteBody(before), 409, "flow_expired")
+			next := intakeStart(t, h, token, before, dir)
+			if next.State == before.State || next.Verifier == before.Verifier || next.AuthURL == before.AuthURL || next.Challenge == before.Challenge || !next.ExpiresAt.Equal(before.ExpiresAt) {
+				t.Fatal("incorrect rotation")
+			}
+			if !next.FlowExpiresAt.After(time.Now()) || next.FlowExpiresAt.After(next.ExpiresAt) {
+				t.Fatal("invalid new deadline")
+			}
+			session = intakeRequest(t, h.GetSelfServiceOAuth, token, "{}", "")
+			if err := json.Unmarshal(session.Body.Bytes(), &info); err != nil || len(info.Hash) != 64 || strings.Contains(session.Body.String(), next.State) || strings.Contains(session.Body.String(), next.Verifier) {
+				t.Fatal("unsafe session metadata")
+			}
+			submit(intakeCompleteBody(before), 400, "state_mismatch")
+			submit(`{"callback":"bad"}`, 400, "invalid_callback")
+			submit(intakeCompleteBody(next), 200, "")
+			submit(intakeCompleteBody(next), 409, "flow_closed")
+			if got := intakeRequest(t, h.StartSelfServiceOAuth, token, `{"consent":true}`, ""); got.Code != 409 {
+				t.Fatal("reopened completed flow")
+			}
+		})
+	}
+}
+
+func TestConcurrentExpiredStartsShareRemainingInvitationLifetime(t *testing.T) {
+	h := intakeTestHandler(t)
+	token, r, dir := intakeInvite(t, h, "claude")
+	r = intakeStart(t, h, token, r, dir)
+	r.FlowExpiresAt = time.Now().Add(-time.Second)
+	r.ExpiresAt = time.Now().Add(time.Minute)
+	if err := selfServiceWrite(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	const count = 6
+	results := make([]*httptest.ResponseRecorder, count)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = intakeRequest(t, h.StartSelfServiceOAuth, token, `{"consent":true}`, "")
+		}()
+	}
+	wg.Wait()
+	current, err := selfServiceRead(dir, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current.AuthURL == r.AuthURL || !current.FlowExpiresAt.Equal(r.ExpiresAt) {
+		t.Fatal("incorrect renewal lifetime")
+	}
+	for _, result := range results {
+		var body struct {
+			URL string `json:"url"`
+		}
+		if result.Code != 200 || json.Unmarshal(result.Body.Bytes(), &body) != nil || body.URL != current.AuthURL {
+			t.Fatal("concurrent requests did not receive the same renewed URL")
+		}
+	}
+	current.ExpiresAt = time.Now().Add(-time.Second)
+	if err = selfServiceWrite(dir, current); err != nil {
+		t.Fatal(err)
+	}
+	resp := intakeRequest(t, h.StartSelfServiceOAuth, token, `{"consent":true}`, "")
+	if resp.Code != 401 || !strings.Contains(resp.Body.String(), "invitation_expired") {
+		t.Fatal("expired invitation must stay closed")
+	}
+}
+
+func TestSelfServiceOAuthBlankAccessTokenNeverBecomesPending(t *testing.T) {
+	for _, provider := range []string{"claude", "codex"} {
+		t.Run(provider, func(t *testing.T) {
+			h := intakeTestHandler(t)
+			h.selfServiceExchange = func(context.Context, *config.Config, *selfServiceRecord, string) (map[string]any, error) {
+				return map[string]any{"access_token": " \t", "refresh_token": "synthetic-private"}, nil
+			}
+			token, r, dir := intakeInvite(t, h, provider)
+			r = intakeStart(t, h, token, r, dir)
+			response := intakeRequest(t, h.CompleteSelfServiceOAuth, token, intakeCompleteBody(r), "")
+			if response.Code != 502 || !strings.Contains(response.Body.String(), "exchange_failed") || strings.Contains(response.Body.String(), "synthetic-private") {
+				t.Fatalf("unexpected exchange response: %d", response.Code)
+			}
+			saved, err := selfServiceRead(dir, r.ID)
+			if err != nil || saved.Status != "failed" || saved.Credentials != nil || saved.Verifier != "" || saved.SubmittedAt != nil {
+				t.Fatal("empty access token was retained")
+			}
+		})
+	}
+}

@@ -62,7 +62,25 @@ func selfServicePublicResponse(c *gin.Context, r *selfServiceRecord) {
 	case "exchanging":
 		status = "processing"
 	}
-	c.JSON(http.StatusOK, gin.H{"provider": r.Provider, "status": status, "expires_at": r.ExpiresAt})
+	result := gin.H{"provider": r.Provider, "status": status, "expires_at": r.ExpiresAt}
+	if status == "authorizing" {
+		selfServiceFlowInfo(result, r)
+	}
+	c.JSON(http.StatusOK, result)
+}
+
+// The browser can check a pasted state after a reload without receiving the
+// original state or verifier from the session endpoint.
+func selfServiceFlowInfo(result gin.H, r *selfServiceRecord) {
+	deadline := r.FlowExpiresAt
+	if r.ExpiresAt.Before(deadline) {
+		deadline = r.ExpiresAt
+	}
+	result["flow_expires_at"] = deadline
+	if time.Now().Before(deadline) && r.State != "" {
+		sum := sha256.Sum256([]byte(r.State))
+		result["state_sha256"] = hex.EncodeToString(sum[:])
+	}
 }
 
 // This bearer authorizes only this enrollment, never management or inference.
@@ -82,6 +100,10 @@ func (h *Handler) selfServicePublicRecord(c *gin.Context, dir string) (*selfServ
 		return nil, false
 	}
 	record, err := selfServiceAuthenticate(dir, token)
+	if errors.Is(err, errInvitationExpired) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invitation unavailable", "code": "invitation_expired"})
+		return nil, false
+	}
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invitation unavailable"})
 		return nil, false
@@ -224,7 +246,9 @@ func (h *Handler) StartSelfServiceOAuth(c *gin.Context) {
 	if !ok {
 		return
 	}
-	if record.Status == "invited" {
+	// Only an explicitly consented start may replace an expired flow. The
+	// shared lock ensures concurrent starts reuse the same new state.
+	if record.Status == "invited" || (record.Status == "authorizing" && !time.Now().Before(record.FlowExpiresAt)) {
 		cfg, cfgErr := h.selfServiceRecordConfig(record)
 		if cfgErr != nil {
 			c.Status(503)
@@ -238,16 +262,21 @@ func (h *Handler) StartSelfServiceOAuth(c *gin.Context) {
 		now := time.Now()
 		record.ConsentAt = &now
 		record.FlowExpiresAt = now.Add(30 * time.Minute)
+		if record.ExpiresAt.Before(record.FlowExpiresAt) {
+			record.FlowExpiresAt = record.ExpiresAt
+		}
 		if err = selfServiceWrite(dir, record); err != nil {
 			c.Status(503)
 			return
 		}
 	}
-	if record.Status != "authorizing" || time.Now().After(record.FlowExpiresAt) {
-		c.JSON(409, gin.H{"error": "authorization already used or expired"})
+	if record.Status != "authorizing" {
+		c.JSON(409, gin.H{"error": "authorization already used or expired", "code": "flow_closed"})
 		return
 	}
-	c.JSON(200, gin.H{"url": record.AuthURL})
+	result := gin.H{"url": record.AuthURL, "expires_at": record.ExpiresAt}
+	selfServiceFlowInfo(result, record)
+	c.JSON(200, result)
 }
 
 func (h *Handler) CompleteSelfServiceOAuth(c *gin.Context) {
@@ -269,15 +298,24 @@ func (h *Handler) CompleteSelfServiceOAuth(c *gin.Context) {
 		selfServiceMu.Unlock()
 		return
 	}
-	if record.Status != "authorizing" || time.Now().After(record.FlowExpiresAt) {
+	if record.Status != "authorizing" {
 		selfServiceMu.Unlock()
-		c.JSON(409, gin.H{"error": "authorization already used or expired"})
+		c.JSON(409, gin.H{"error": "authorization already used or expired", "code": "flow_closed"})
+		return
+	}
+	if !time.Now().Before(record.FlowExpiresAt) {
+		selfServiceMu.Unlock()
+		c.JSON(http.StatusConflict, gin.H{"error": "authorization expired", "code": "flow_expired"})
 		return
 	}
 	code, err := selfServiceCallback(request.Callback, record)
 	if err != nil {
 		selfServiceMu.Unlock()
-		c.JSON(400, gin.H{"error": "invalid callback or state"})
+		reason := "invalid_callback"
+		if errors.Is(err, errCallbackState) {
+			reason = "state_mismatch"
+		}
+		c.JSON(400, gin.H{"error": "invalid callback or state", "code": reason})
 		return
 	}
 	cfg, cfgErr := h.selfServiceRecordConfig(record)
@@ -319,13 +357,15 @@ func (h *Handler) CompleteSelfServiceOAuth(c *gin.Context) {
 		return
 	}
 	current.clearFlow()
-	if exchangeErr != nil || credentials == nil {
+	// A successful HTTP exchange can still contain an incomplete credential.
+	accessToken, _ := credentials["access_token"].(string)
+	if exchangeErr != nil || strings.TrimSpace(accessToken) == "" {
 		current.Status = "failed"
 		if err = selfServiceWrite(dir, current); err != nil {
 			c.Status(503)
 			return
 		}
-		c.JSON(502, gin.H{"error": "authorization failed; request a new invitation"})
+		c.JSON(502, gin.H{"error": "authorization failed; request a new invitation", "code": "exchange_failed"})
 		return
 	}
 	now := time.Now()
@@ -399,6 +439,10 @@ func (h *Handler) DeleteSelfServiceOAuth(c *gin.Context) {
 }
 
 func deleteSelfServiceInvitation(c *gin.Context, dir string, owns func(*selfServiceRecord) bool) {
+	deleteEnrollmentIf(c, dir, owns, (*selfServiceRecord).canDeleteInvitation)
+}
+
+func deleteEnrollmentIf(c *gin.Context, dir string, owns, allowed func(*selfServiceRecord) bool) {
 	selfServiceMu.Lock()
 	defer selfServiceMu.Unlock()
 
@@ -411,7 +455,7 @@ func deleteSelfServiceInvitation(c *gin.Context, dir string, owns func(*selfServ
 		c.JSON(503, gin.H{"error": "intake storage unavailable"})
 	case owns != nil && !owns(record):
 		c.JSON(404, gin.H{"error": "invitation_not_found"})
-	case !record.canDeleteInvitation():
+	case !allowed(record):
 		c.JSON(409, gin.H{"error": "invitation_not_deletable"})
 	default:
 		if err := os.Remove(filepath.Join(dir, id+".json")); err != nil {

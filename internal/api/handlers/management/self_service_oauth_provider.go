@@ -76,6 +76,8 @@ func selfServiceExchange(ctx context.Context, cfg *config.Config, r *selfService
 	return metadata, err
 }
 
+var errCallbackState = errors.New("callback state mismatch")
+
 func selfServiceCallback(raw string, r *selfServiceRecord) (string, error) {
 	raw = strings.TrimSpace(raw)
 	code, state := "", ""
@@ -94,16 +96,19 @@ func selfServiceCallback(raw string, r *selfServiceRecord) (string, error) {
 		if parsed.Scheme != "http" || parsed.Host != expected || parsed.Path != path || parsed.User != nil || parsed.Fragment != "" {
 			return "", errors.New("unexpected callback")
 		}
-		query := parsed.Query()
-		if query.Get("error") != "" || len(query["code"]) != 1 || len(query["state"]) != 1 {
+		query, err := url.ParseQuery(parsed.RawQuery)
+		if err != nil || query.Has("error") || len(query["code"]) != 1 || len(query["state"]) != 1 {
 			return "", errors.New("invalid callback")
 		}
 		code, state = query.Get("code"), query.Get("state")
 	} else {
 		code, state, _ = strings.Cut(raw, "#")
 	}
-	if code == "" || len(code) > 4096 || strings.ContainsAny(code, "#\r\n\x00") || state != r.State {
-		return "", errors.New("callback state mismatch")
+	if code == "" || len(code) > 4096 || strings.ContainsAny(code, "#\r\n\x00") || state == "" || strings.ContainsAny(state, "#\r\n\x00") {
+		return "", errors.New("invalid callback")
+	}
+	if state != r.State {
+		return "", errCallbackState
 	}
 	return code, nil
 }
