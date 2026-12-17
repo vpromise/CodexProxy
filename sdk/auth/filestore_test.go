@@ -441,3 +441,20 @@ func TestFileStoreReloadedClaudeWritesAtomically(t *testing.T) {
 		t.Fatal("failed save damaged the previous credential")
 	}
 }
+
+func TestManagedCredentialLoadsStoredRouteBeforeWatcher(t *testing.T) {
+	dir := t.TempDir()
+	store := NewFileTokenStore()
+	store.SetBaseDir(dir)
+	for _, route := range []string{"direct-ip://127.0.0.1", "direct-ip://127.0.0.2", ""} {
+		// Do not silently repair a mismatched or missing proxy from the binding.
+		raw := `{"type":"claude","disabled":true,"proxy_url":"` + route + `","console_binding":{"node_id":"demo","instance_id":"fixture","profile_id":"one","profile_version":"1","proxy_url":"direct-ip://127.0.0.1"}}`
+		if err := os.WriteFile(filepath.Join(dir, "managed.json"), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := store.List(context.Background())
+		if err != nil || len(loaded) != 1 || !loaded[0].Disabled || loaded[0].ProxyURL != route {
+			t.Fatalf("managed route was not preserved on initial load: %v", err)
+		}
+	}
+}

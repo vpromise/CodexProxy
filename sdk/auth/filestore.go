@@ -402,6 +402,12 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 		LastRefreshedAt:  time.Time{},
 		NextRefreshAfter: time.Time{},
 	}
+	// The managed control listener can be ready before the file watcher.
+	// Load the persisted route immediately. Owner validation must still check
+	// it against the independent binding and the live node configuration.
+	if metadata["console_binding"] != nil {
+		auth.ProxyURL, _ = metadata["proxy_url"].(string)
+	}
 	if email, ok := metadata["email"].(string); ok && email != "" {
 		auth.Attributes["email"] = email
 	}
