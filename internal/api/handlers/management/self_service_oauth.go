@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	oauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 )
@@ -77,6 +78,9 @@ func selfServiceFlowInfo(result gin.H, r *selfServiceRecord) {
 		deadline = r.ExpiresAt
 	}
 	result["flow_expires_at"] = deadline
+	if r.GrantRejected {
+		result["flow_issue"] = "grant_rejected"
+	}
 	if time.Now().Before(deadline) && r.State != "" {
 		sum := sha256.Sum256([]byte(r.State))
 		result["state_sha256"] = hex.EncodeToString(sum[:])
@@ -226,7 +230,8 @@ func (h *Handler) GetSelfServiceOAuth(c *gin.Context) {
 
 func (h *Handler) StartSelfServiceOAuth(c *gin.Context) {
 	var request struct {
-		Consent bool `json:"consent"`
+		Consent      bool   `json:"consent"`
+		RestartState string `json:"restart_state_sha256"`
 	}
 	if !selfServiceBody(c, &request) {
 		return
@@ -246,9 +251,25 @@ func (h *Handler) StartSelfServiceOAuth(c *gin.Context) {
 	if !ok {
 		return
 	}
-	// Only an explicitly consented start may replace an expired flow. The
-	// shared lock ensures concurrent starts reuse the same new state.
-	if record.Status == "invited" || (record.Status == "authorizing" && !time.Now().Before(record.FlowExpiresAt)) {
+	// Compare under the writer lock. Another tab or a retried request for
+	// the previous state must reuse the winner instead of rotating again.
+	now := time.Now()
+	expired := record.Status == "authorizing" && !now.Before(record.FlowExpiresAt)
+	restart := false
+	if request.RestartState != "" {
+		if raw, err := hex.DecodeString(request.RestartState); err != nil || len(raw) != sha256.Size {
+			c.JSON(400, gin.H{"code": "invalid_request"})
+			return
+		}
+		sum := sha256.Sum256([]byte(record.State))
+		restart = record.Status == "authorizing" && !expired && record.State != "" &&
+			request.RestartState == hex.EncodeToString(sum[:])
+		if restart && record.LastRestartAt != nil && now.Sub(*record.LastRestartAt) < 10*time.Second {
+			c.JSON(http.StatusConflict, gin.H{"code": "restart_cooldown"})
+			return
+		}
+	}
+	if record.Status == "invited" || expired || restart {
 		cfg, cfgErr := h.selfServiceRecordConfig(record)
 		if cfgErr != nil {
 			c.Status(503)
@@ -259,7 +280,11 @@ func (h *Handler) StartSelfServiceOAuth(c *gin.Context) {
 			return
 		}
 		record.Status = "authorizing"
-		now := time.Now()
+		record.GrantRejected = false
+		record.ExchangeAt = time.Time{}
+		if restart {
+			record.LastRestartAt = &now
+		}
 		record.ConsentAt = &now
 		record.FlowExpiresAt = now.Add(30 * time.Minute)
 		if record.ExpiresAt.Before(record.FlowExpiresAt) {
@@ -359,6 +384,23 @@ func (h *Handler) CompleteSelfServiceOAuth(c *gin.Context) {
 	current.clearFlow()
 	// A successful HTTP exchange can still contain an incomplete credential.
 	accessToken, _ := credentials["access_token"].(string)
+	if errors.Is(exchangeErr, oauth.ErrInvalidGrant) && strings.TrimSpace(accessToken) == "" {
+		// The provider rejected this grant. Keep the invitation, invalidate
+		// the old flow durably and require a new consented start.
+		current.Status = "authorizing"
+		current.FlowExpiresAt = time.Now()
+		current.GrantRejected = true
+		if err = selfServiceWrite(dir, current); err != nil {
+			c.Status(503)
+			return
+		}
+		if !time.Now().Before(current.ExpiresAt) {
+			c.JSON(401, gin.H{"code": "invitation_expired"})
+			return
+		}
+		c.JSON(409, gin.H{"code": "grant_rejected"})
+		return
+	}
 	if exchangeErr != nil || strings.TrimSpace(accessToken) == "" {
 		current.Status = "failed"
 		if err = selfServiceWrite(dir, current); err != nil {

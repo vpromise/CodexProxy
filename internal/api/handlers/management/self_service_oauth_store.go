@@ -36,6 +36,8 @@ type selfServiceRecord struct {
 	Status          string                   `json:"status"`
 	CreatedAt       time.Time                `json:"created_at"`
 	ExpiresAt       time.Time                `json:"expires_at"`
+	LastRestartAt   *time.Time               `json:"last_restart_at,omitempty"`
+	GrantRejected   bool                     `json:"grant_rejected,omitempty"`
 	FlowExpiresAt   time.Time                `json:"flow_expires_at,omitempty"`
 	ExchangeAt      time.Time                `json:"exchange_at,omitempty"`
 	ConsentAt       *time.Time               `json:"consent_at,omitempty"`
