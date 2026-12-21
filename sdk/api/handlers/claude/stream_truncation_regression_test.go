@@ -525,3 +525,89 @@ func TestClaudeMessagesHandlerEmptyUpstreamPreservesInitialErrorStatus(t *testin
 		t.Fatalf("empty upstream accepted: %d %s", response.Code, response.Body.String())
 	}
 }
+
+type signedClaudeExecutor struct {
+	preFTKeepAliveClaudeExecutor
+	seen []string
+}
+
+func (e *signedClaudeExecutor) Execute(_ context.Context, a *coreauth.Auth, _ coreexecutor.Request, _ coreexecutor.Options) (coreexecutor.Response, error) {
+	e.seen = append(e.seen, a.ID)
+	return coreexecutor.Response{Payload: []byte(`{"type":"message","role":"assistant","content":[{"type":"thinking","signature":"signed-by-` + a.ID + `"}],"stop_reason":"end_turn"}`)}, nil
+}
+
+func TestSignedMessagesKeepSelectedAccount(t *testing.T) {
+	t.Setenv("CLAUDE_THINKING_AFFINITY", "true")
+	const model = "claude-test-account-pin"
+	executor := &signedClaudeExecutor{}
+	manager := coreauth.NewManager(nil, &coreauth.RoundRobinSelector{}, nil)
+	manager.RegisterExecutor(executor)
+	for _, id := range []string{"fixture-A", "fixture-B"} {
+		a := &coreauth.Auth{ID: id, Provider: executor.Identifier(), Status: coreauth.StatusActive}
+		if _, errRegister := manager.Register(t.Context(), a); errRegister != nil {
+			t.Fatal(errRegister)
+		}
+		registry.GetGlobalRegistry().RegisterClient(id, a.Provider, []*registry.ModelInfo{{ID: model}})
+		t.Cleanup(func() { registry.GetGlobalRegistry().UnregisterClient(id) })
+	}
+	h := NewClaudeCodeAPIHandler(handlers.NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, manager))
+	request := func(caller, sig string) int {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("userApiKey", caller)
+		history := ""
+		if sig != "" {
+			history = `{"role":"assistant","content":[{"type":"thinking","signature":"` + sig + `"}]},`
+		}
+		c.Request = httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"`+model+`","max_tokens":64,"messages":[`+history+`{"role":"user","content":"continue"}]}`))
+		h.ClaudeMessages(c)
+		if caller == "first" && rec.Code != 200 && rec.Header().Get("X-Cpa-Claude-Binding") != "issuer_unavailable" {
+			t.Fatalf("missing removal signal: %d, %s", rec.Code, rec.Body.String())
+		}
+		return rec.Code
+	}
+	if request("first", "") != 200 || len(executor.seen) != 1 {
+		t.Fatalf("initial selection: %v", executor.seen)
+	}
+	origin := executor.seen[0]
+	sig := "signed-by-" + origin
+	for range 3 {
+		if request("first", sig) != 200 || executor.seen[len(executor.seen)-1] != origin {
+			t.Fatalf("lost binding: %v", executor.seen)
+		}
+	}
+	manager.Remove(t.Context(), origin)
+	if request("first", sig) == 200 || len(executor.seen) != 4 {
+		t.Fatalf("removed issuer was silently replaced: %v", executor.seen)
+	}
+	if request("other", sig) != 200 || len(executor.seen) != 5 || executor.seen[4] == origin {
+		t.Fatalf("cross-caller pin: %v", executor.seen)
+	}
+}
+
+func TestSignedClaudeStreamOnlyPinsCompletedBlocks(t *testing.T) {
+	t.Setenv("CLAUDE_THINKING_AFFINITY", "true")
+	h := new(ClaudeCodeAPIHandler)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("userApiKey", "fixture")
+	_, turn := h.thinkingContext(t.Context(), c, "m", nil)
+	turn.selectAuth("issuer")
+	stream := claudeSSEStreamState{turn: turn}
+	emit := func(raw string) { stream.ObserveChunk([]byte("data: " + raw + "\n\n")) }
+	emit(`{"type":"content_block_start","index":1,"content_block":{"type":"thinking"}}`)
+	emit(`{"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"ab"}}`)
+	emit(`{"type":"content_block_delta","index":1,"delta":{"type":"signature_delta","signature":"cd"}}`)
+	bound := func() bool {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set("userApiKey", "fixture")
+		_, _ = h.thinkingContext(t.Context(), c, "m", []byte(`{"messages":[{"role":"assistant","content":[{"type":"thinking","signature":"abcd"}]}]}`))
+		return c.GetBool(thinkingPinKey)
+	}
+	if bound() {
+		t.Fatal("partial stream pinned an account")
+	}
+	emit(`{"type":"content_block_stop","index":1}`)
+	if !bound() {
+		t.Fatal("completed split signature did not pin issuer")
+	}
+}

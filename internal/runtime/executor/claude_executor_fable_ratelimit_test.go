@@ -246,3 +246,21 @@ func TestClaudeExecutor_AuthManager_FableOnlyRejectionDoesNotBlockOpus(t *testin
 		t.Fatalf("Opus upstream attempts = %d, want 1", got)
 	}
 }
+
+func TestClaudeQuotaWindowSignal(t *testing.T) {
+	for _, window := range []string{"5h", "7d", ""} {
+		h := make(http.Header)
+		h.Set("Retry-After", "300")
+		if window != "" {
+			h.Set("Anthropic-Ratelimit-Unified-"+window+"-Status", "rejected")
+		}
+		err := classifyClaudeUpstreamError(429, h, []byte(`{"type":"error","error":{"type":"rate_limit_error","message":"limited"}}`))
+		var event interface {
+			ClaudeQuotaWindow() string
+			RetryAfter() *time.Duration
+		}
+		if !errors.As(err, &event) || event.ClaudeQuotaWindow() != window || event.RetryAfter() == nil {
+			t.Fatalf("incorrect quota metadata for %q", window)
+		}
+	}
+}

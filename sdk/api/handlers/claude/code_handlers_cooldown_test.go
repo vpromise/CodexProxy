@@ -85,3 +85,30 @@ func TestClaudeCooldownDirectResponsePreservesUpstreamContract(t *testing.T) {
 		t.Fatalf("direct upstream response changed: %d %s", recorder.Code, recorder.Body)
 	}
 }
+
+func TestSignedClaudeQuotaScope(t *testing.T) {
+	t.Setenv("CLAUDE_THINKING_AFFINITY", "true")
+	for _, tc := range []struct {
+		shared, pinned bool
+		want           string
+	}{{true, true, "account-pool"}, {true, false, "pool"}, {false, false, ""}} {
+		until := time.Now().Add(time.Hour)
+		auth := &coreauth.Auth{ID: "fixture", Unavailable: true, NextRetryAfter: until, Quota: coreauth.QuotaState{Reason: "credential_quota", Exceeded: true, NextRecoverAt: until}}
+		_, errPick := (&coreauth.FillFirstSelector{}).Pick(t.Context(), "claude", "m", cliproxyexecutor.Options{}, []*coreauth.Auth{auth})
+		if !tc.shared {
+			errPick = claudeTestCooldownError(t, true)
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("userApiKey", "fixture")
+		c.Set(thinkingPinKey, tc.pinned)
+		h := &ClaudeCodeAPIHandler{BaseAPIHandler: &handlers.BaseAPIHandler{}}
+		h.WriteErrorResponse(c, &interfaces.ErrorMessage{StatusCode: 429, Error: errPick})
+		if got := rec.Header().Get("X-Cpa-Claude-Quota"); got != tc.want {
+			t.Fatalf("got %q want %q", got, tc.want)
+		}
+		if (rec.Header().Get("X-Cpa-Claude-Reset") != "") != tc.shared {
+			t.Fatal("incorrect reset scope")
+		}
+	}
+}

@@ -842,9 +842,12 @@ func (claudeEntitlementError) IsCredentialScoped() bool {
 }
 
 type claudeRateLimitError struct {
+	window string
 	statusErr
 	credentialScoped bool
 }
+
+func (e claudeRateLimitError) ClaudeQuotaWindow() string { return e.window }
 
 func (e claudeRateLimitError) IsCredentialScoped() bool {
 	return e.credentialScoped
@@ -900,7 +903,14 @@ func classifyClaudeUpstreamError(statusCode int, headers http.Header, body []byt
 		classified = claudeCredentialError{statusErr: statusError}
 	} else if statusCode == http.StatusTooManyRequests {
 		if helps.ClaudeHeadersIndicateUnifiedRateLimitRejection(headers) {
-			classified = claudeRateLimitError{statusErr: statusError, credentialScoped: true}
+			window := "shared"
+			for _, w := range []string{"7d", "5h"} {
+				if strings.EqualFold(headers.Get("Anthropic-Ratelimit-Unified-"+w+"-Status"), "rejected") {
+					window = w
+					break
+				}
+			}
+			classified = claudeRateLimitError{statusErr: statusError, credentialScoped: true, window: window}
 		} else if claudeBodyIndicatesFastModeCredits(body) {
 			classified = claudeEntitlementError{statusError}
 		} else {

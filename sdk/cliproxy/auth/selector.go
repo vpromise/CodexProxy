@@ -84,6 +84,7 @@ type modelCooldownError struct {
 	resetIn      time.Duration
 	provider     string
 	quotaLimited bool
+	sharedQuota  bool
 }
 
 func newModelCooldownError(model, provider string, resetIn time.Duration) *modelCooldownError {
@@ -101,6 +102,13 @@ func newModelCooldownError(model, provider string, resetIn time.Duration) *model
 // to their native downstream error shape without leaking pool internals.
 func (e *modelCooldownError) Error() string {
 	return "model temporarily unavailable"
+}
+
+func (e *modelCooldownError) ClaudeQuotaWindow() string {
+	if e != nil && e.sharedQuota {
+		return "pool"
+	}
+	return ""
 }
 
 func (e *modelCooldownError) StatusCode() int {
@@ -224,8 +232,8 @@ func preferCodexWebsocketAuths(ctx context.Context, provider string, available [
 // selectionBlocks summarizes only candidates admitted by the request's
 // selection policy. Never replay another caller's upstream error body.
 type selectionBlocks struct {
-	total, cooldown, quota, catalog int
-	earliest                        time.Time
+	total, cooldown, quota, catalog, shared int
+	earliest                                time.Time
 }
 
 func (b *selectionBlocks) record(auth *Auth, model string, reason blockReason, next, now time.Time) {
@@ -237,6 +245,9 @@ func (b *selectionBlocks) record(auth *Auth, model string, reason blockReason, n
 		b.cooldown++
 		if quotaCooldownForModel(auth, model, now, next) {
 			b.quota++
+			if auth != nil && auth.Quota.Reason == "credential_quota" && quotaCoversCooldown(auth.Quota, auth.LastError, auth.NextRetryAfter, now, next) {
+				b.shared++
+			}
 		}
 		if !next.IsZero() && (b.earliest.IsZero() || next.Before(b.earliest)) {
 			b.earliest = next
@@ -257,6 +268,7 @@ func (b selectionBlocks) unavailableError(provider, model string, now time.Time)
 		}
 		err := newModelCooldownError(model, provider, b.earliest.Sub(now))
 		err.quotaLimited = b.quota == b.cooldown
+		err.sharedQuota = b.shared == b.cooldown
 		return err
 	}
 	return &Error{Code: "auth_unavailable", Message: "no auth available"}
