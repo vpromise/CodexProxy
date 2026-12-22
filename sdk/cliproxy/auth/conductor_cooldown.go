@@ -810,6 +810,32 @@ func cooldownReason(statusMessage string, quota QuotaState, lastErr *Error) stri
 	return ""
 }
 
+// supersededFailure matches only ordinary throttling and transient errors.
+// A shared quota, explicit cooldown or token rejection carries independent
+// evidence even when a newer attempt has already recovered this route.
+func supersededFailure(result Result, recoveredBy time.Time) bool {
+	if result.Success || result.AttemptStartedAt.IsZero() || !result.AttemptStartedAt.Before(recoveredBy) ||
+		result.CredentialScope || result.claudeAccessRejected || result.Error == nil ||
+		result.Error.Code == ErrorCodeForceCooldown || shouldSkipCredentialCooldown(result.Error) {
+		return false
+	}
+	switch result.Error.HTTPStatus {
+	case http.StatusTooManyRequests:
+		return !isCloudflareChallengeResultError(result.Error)
+	case 408, 500, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, claudeUpstreamOverloadedStatus:
+		return true
+	}
+	return false
+}
+
+// Only a real, ordered recovery advances the cutoff. A healthy request,
+// an unstamped SDK call or an older completion cannot move it.
+func recordRecovery(recoveredBy *time.Time, started, now time.Time) {
+	if started.After(*recoveredBy) && !started.After(now) {
+		*recoveredBy = started
+	}
+}
+
 // MarkResult records an execution result and notifies hooks.
 func (m *Manager) MarkResult(ctx context.Context, result Result) {
 	if result.AuthID == "" {
@@ -821,6 +847,7 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 	var authSnapshot *Auth
 	cooldownStateChanged := false
 	signInBlockChanged := false
+	lateFailure := false
 	now := time.Now()
 
 	m.mu.Lock()
@@ -848,6 +875,14 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 		}
 
 		appliesAvailability := !auth.Disabled && auth.Status != StatusDisabled && resultMatchesAvailabilityEpoch(result, auth)
+		if appliesAvailability && !result.Success {
+			// A model recovery must not suppress an account error or a sibling model.
+			if modelKey == "" {
+				lateFailure = supersededFailure(result, auth.accountRecoveredBy)
+			} else if modelState != nil {
+				lateFailure = supersededFailure(result, modelState.recoveredBy)
+			}
+		}
 		signInBlockChanged = appliesAvailability && !result.Success && result.claudeAccessRejected && !shouldSkipCredentialCooldown(result.Error) &&
 			auth.claudeRefreshState == claudeRefreshSignInRequired && result.authSnapshot != nil &&
 			sameCredentialSnapshot(result.authSnapshot, auth)
@@ -855,8 +890,8 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 			auth.claudeRefreshState = claudeRefreshAccessRejected
 		}
 
-		if !appliesAvailability {
-			// In-flight outcomes cannot restore availability state cleared by disable.
+		if !appliesAvailability || lateFailure {
+			// Keep failure accounting and hooks without changing a recovered route.
 		} else if result.Success && result.SkipQuotaObservation {
 			// Auxiliary requests such as count_tokens share a credential and model
 			// name with generation traffic, but their success does not prove that
@@ -868,6 +903,9 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 				state := ensureModelState(auth, modelKey)
 				modelState = state
 				if resultMayClearModelState(result, state, now) {
+					if state.Unavailable || state.Quota.Exceeded {
+						recordRecovery(&state.recoveredBy, result.AttemptStartedAt, now)
+					}
 					resetModelState(state, now)
 					updateAggregatedAvailability(auth, now)
 					if !hasModelError(auth, now) {
@@ -878,6 +916,9 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 					auth.UpdatedAt = now
 				}
 			} else if resultMayClearAccountCooldown(result, auth, now) {
+				if !auth.accountCooldown.observedAt.IsZero() && result.AttemptStartedAt.After(auth.accountCooldown.observedAt) {
+					recordRecovery(&auth.accountRecoveredBy, result.AttemptStartedAt, now)
+				}
 				clearAuthStateOnSuccess(auth, now)
 			}
 		} else {
@@ -1065,7 +1106,7 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 		auth.Generation++
 		auth.UpdatedAt = now
 
-		if !result.SkipQuotaObservation {
+		if !result.SkipQuotaObservation && !lateFailure {
 			auth.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, now)
 			if modelState != nil {
 				modelState.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, now)
@@ -1097,14 +1138,16 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 	if authSnapshot != nil && result.Success && !result.SkipQuotaObservation && !result.SkipAllowedWarningObservation {
 		logClaudeAllowedWarning(ctx, authSnapshot.Provider, modelKey, authSnapshot.Index, responseHeaders)
 	}
-	if authSnapshot != nil && !result.Success && !result.SkipQuotaObservation && statusCodeFromResult(result.Error) == http.StatusTooManyRequests {
+	if !lateFailure && authSnapshot != nil && !result.Success && !result.SkipQuotaObservation && statusCodeFromResult(result.Error) == http.StatusTooManyRequests {
 		logClaudeQuotaCooldown(ctx, modelKey, authSnapshot, responseHeaders)
 	}
 
 	m.hook.OnResult(ctx, result)
 	if authSnapshot != nil {
 		m.publishErrorEvent(result, authSnapshot)
-		m.updateSessionAffinity(result)
+		if !lateFailure {
+			m.updateSessionAffinity(result)
+		}
 	} else {
 		m.publishErrorEvent(result, result.authSnapshot)
 	}
@@ -1252,6 +1295,7 @@ func mergeModelState(target, source *ModelState) *ModelState {
 		fallback = target
 	}
 	merged := ModelState{
+		recoveredBy:               target.recoveredBy,
 		Status:                    preferred.Status,
 		StatusMessage:             preferred.StatusMessage,
 		Unavailable:               target.Unavailable || source.Unavailable,
@@ -1265,6 +1309,9 @@ func mergeModelState(target, source *ModelState) *ModelState {
 			BackoffLevel:  target.Quota.BackoffLevel,
 		},
 		UpdatedAt: target.UpdatedAt,
+	}
+	if source.recoveredBy.After(merged.recoveredBy) {
+		merged.recoveredBy = source.recoveredBy
 	}
 	merged.Quota = mergeQuotaObservation(merged.Quota, fallback.Quota)
 	merged.Quota = mergeQuotaObservation(merged.Quota, preferred.Quota)

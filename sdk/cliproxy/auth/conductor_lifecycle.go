@@ -110,6 +110,7 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 	auth.availabilityEpoch = 1
 	auth.accountCooldown = accountCooldownObservation{}
 	authClone := auth.Clone()
+	inheritRecoveryOrder(authClone, nil)
 	m.auths[auth.ID] = authClone.Clone()
 	delete(m.localCodexRefreshSaves, auth.ID)
 	m.mu.Unlock()
@@ -291,6 +292,7 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 	}
 	auth.EnsureIndex()
 	authClone := auth.Clone()
+	inheritRecoveryOrder(authClone, existing)
 	m.auths[auth.ID] = authClone.Clone()
 	persistCtx := ctx
 	if mode == updateModeRefresh {
@@ -471,6 +473,7 @@ func (m *Manager) Load(ctx context.Context) error {
 		auth.availabilityEpoch = 1
 		auth.accountCooldown = accountCooldownObservation{}
 		m.auths[auth.ID] = auth.Clone()
+		inheritRecoveryOrder(m.auths[auth.ID], nil)
 	}
 
 	type removalTombstone struct {
@@ -568,4 +571,24 @@ func (m *Manager) persistAuthLocked(ctx context.Context, auth *Auth, pLock *auth
 	// the auth currently being read by request selection and refresh workers.
 	_, errSave := store.Save(ctx, auth.Clone())
 	return errSave
+}
+
+// Only the manager owns recovery order. Do not import timestamps from a
+// caller snapshot, a previous registration or replaced credential material.
+func inheritRecoveryOrder(auth, current *Auth) {
+	same := current != nil && current.CredentialVersion == auth.CredentialVersion && current.availabilityEpoch == auth.availabilityEpoch
+	auth.accountRecoveredBy = time.Time{}
+	if same {
+		auth.accountRecoveredBy = current.accountRecoveredBy
+	}
+	for key, state := range auth.ModelStates {
+		if state == nil {
+			continue
+		}
+		var recoveredBy time.Time
+		if same && current.ModelStates[key] != nil {
+			recoveredBy = current.ModelStates[key].recoveredBy
+		}
+		state.recoveredBy = recoveredBy
+	}
 }

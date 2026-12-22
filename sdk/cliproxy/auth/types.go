@@ -110,6 +110,8 @@ type Auth struct {
 	availabilityEpoch uint64
 	// accountCooldown records when the running manager observed the timed account block.
 	accountCooldown accountCooldownObservation
+	// accountRecoveredBy is the start time of the successful attempt that cleared a direct account block.
+	accountRecoveredBy time.Time
 	// claudeRefreshState belongs to the current credential material. Local stores can restore it.
 	claudeRefreshState claudeOAuthRefreshState
 	recentRequests     recentRequestRing `json:"-"`
@@ -209,6 +211,8 @@ func (q QuotaState) Clone() QuotaState {
 
 // ModelState captures the execution state for a specific model under an auth entry.
 type ModelState struct {
+	// recoveredBy orders in-flight attempts only. It is never persisted.
+	recoveredBy time.Time
 	// Status reflects the lifecycle status for this model.
 	Status Status `json:"status"`
 	// StatusMessage provides an optional short description of the status.
