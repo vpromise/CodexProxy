@@ -1,17 +1,13 @@
 package responses
 
-import (
-	. "github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/translator/translator"
-)
+import sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 
 func init() {
-	translator.RegisterChecked(
-		OpenaiResponse,
-		OpenAI,
-		ConvertOpenAIResponsesRequestToOpenAIChatCompletionsChecked,
-		interfaces.TranslateResponse{
+	sdktranslator.Default().RegisterCheckedRequestContext(
+		sdktranslator.FormatOpenAIResponse,
+		sdktranslator.FormatOpenAI,
+		convertResponsesChatCheckedContext,
+		sdktranslator.ResponseTransform{
 			Stream:    ConvertOpenAIChatCompletionsResponseToOpenAIResponses,
 			NonStream: ConvertOpenAIChatCompletionsResponseToOpenAIResponsesNonStream,
 		},

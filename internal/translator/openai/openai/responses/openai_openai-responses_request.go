@@ -29,16 +29,17 @@ import (
 // Returns:
 //   - []byte: The transformed request data in OpenAI chat completions format
 func ConvertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inputRawJSON []byte, stream bool) []byte {
-	return convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName, inputRawJSON, stream, nil)
+	return convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName, inputRawJSON, stream, nil, inlineToolMedia)
 }
 
-func convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inputRawJSON []byte, stream bool, drops *translatorcommon.UserTurnDrops) []byte {
+func convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inputRawJSON []byte, stream bool, drops *translatorcommon.UserTurnDrops, mediaMode toolMediaMode) []byte {
 	rawJSON := inputRawJSON
 	// Base OpenAI chat completions template with default values
 	out := []byte(`{"model":"","messages":[],"stream":false}`)
 
 	root := gjson.ParseBytes(rawJSON)
 
+	var relay toolMediaRelay
 	messages := make([][]byte, 0)
 	appendMessage := func(message []byte) {
 		messages = append(messages, message)
@@ -148,7 +149,12 @@ func convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 			}
 			return false
 		}
-		appendRegularMessage := func(message []byte) int {
+		appendRegularMessage := func(message []byte, mergeable bool) int {
+			if mediaMode != inlineToolMedia && gjson.GetBytes(message, "role").String() == "user" {
+				// Deferred messages retain user order. Orphan tool results
+				// are also user turns but cannot host another tool's media.
+				relay.mergeable = append(relay.mergeable, mergeable)
+			}
 			// Keep tool-call adjacency strict for providers that require
 			// assistant(tool_calls) -> tool(tool_call_id) with no message in between.
 			if hasAwaitingToolOutput() {
@@ -165,7 +171,7 @@ func convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 			}
 			message := []byte(`{"role":"assistant","content":"","reasoning_content":""}`)
 			message, _ = sjson.SetBytes(message, "reasoning_content", reasoningContent)
-			appendRegularMessage(message)
+			appendRegularMessage(message, false)
 		}
 
 		for _, item := range inputItems {
@@ -241,7 +247,8 @@ func convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 					}
 				}
 
-				messageIndex := appendRegularMessage(message)
+				mergeable := mediaMode != inlineToolMedia && role == "user" && isTextOnlyUserTurn(item.Get("content"))
+				messageIndex := appendRegularMessage(message, mergeable)
 				if role == "assistant" {
 					mergeableAssistantIndex = messageIndex
 				}
@@ -277,24 +284,6 @@ func convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 					pendingToolCallIDs = append(pendingToolCallIDs, callID)
 				}
 
-			case "function_call_output":
-				mergeableAssistantIndex = -1
-				callID := strings.TrimSpace(item.Get("call_id").String())
-				if _, awaiting := awaitingToolOutputs[callID]; callID == "" || !awaiting {
-					appendStandaloneResponsesToolOutputAsUser(item.Get("output"), setFunctionCallOutputContent, appendRegularMessage)
-				} else {
-					toolMessage := []byte(`{"role":"tool","tool_call_id":"","content":""}`)
-					toolMessage, _ = sjson.SetBytes(toolMessage, "tool_call_id", callID)
-					if output := item.Get("output"); output.Exists() {
-						toolMessage = setFunctionCallOutputContent(toolMessage, output)
-					}
-					delete(awaitingToolOutputs, callID)
-					appendMessage(toolMessage)
-				}
-				if len(awaitingToolOutputs) == 0 && len(deferredMessages) > 0 {
-					flushDeferredMessages()
-				}
-
 			case "custom_tool_call":
 				pendingReasoningContent = combineOpenAIResponsesReasoning(pendingReasoningContent, item.Get("reasoning_content").String())
 				// Codex freeform tool call replay: wrap the raw input so it
@@ -316,16 +305,30 @@ func convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 					pendingToolCallIDs = append(pendingToolCallIDs, callID)
 				}
 
-			case "custom_tool_call_output":
+			case "function_call_output", "custom_tool_call_output":
 				mergeableAssistantIndex = -1
 				callID := strings.TrimSpace(item.Get("call_id").String())
-				if _, awaiting := awaitingToolOutputs[callID]; callID == "" || !awaiting {
-					appendStandaloneResponsesToolOutputAsUser(item.Get("output"), setCustomToolCallOutputContent, appendRegularMessage)
+				output := item.Get("output")
+				_, awaiting := awaitingToolOutputs[callID]
+				paired := callID != "" && awaiting
+				setContent := func(msg []byte, result gjson.Result) []byte {
+					if mediaMode != inlineToolMedia {
+						if parts := responsesToolMediaParts(result, drops); len(parts) > 0 {
+							return relay.setOutput(msg, parts, len(messages), paired, mediaMode)
+						}
+					}
+					if itemType == "custom_tool_call_output" {
+						return setCustomToolCallOutputContent(msg, result)
+					}
+					return setFunctionCallOutputContent(msg, result)
+				}
+				if !paired {
+					appendStandaloneResponsesToolOutputAsUser(output, setContent, appendRegularMessage)
 				} else {
 					toolMessage := []byte(`{"role":"tool","tool_call_id":"","content":""}`)
 					toolMessage, _ = sjson.SetBytes(toolMessage, "tool_call_id", callID)
-					if output := item.Get("output"); output.Exists() {
-						toolMessage = setCustomToolCallOutputContent(toolMessage, output)
+					if output.Exists() {
+						toolMessage = setContent(toolMessage, output)
 					}
 					delete(awaitingToolOutputs, callID)
 					appendMessage(toolMessage)
@@ -350,6 +353,7 @@ func convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName string, inpu
 	}
 
 	if len(messages) > 0 {
+		messages = relay.insert(messages)
 		out, _ = sjson.SetRawBytes(out, "messages", translatorcommon.JoinRawArray(messages))
 	}
 
@@ -488,7 +492,7 @@ func convertResponsesTextFormatToChatResponseFormat(textFormat gjson.Result) []b
 	}
 }
 
-func appendStandaloneResponsesToolOutputAsUser(output gjson.Result, setContent func([]byte, gjson.Result) []byte, appendMessage func([]byte) int) {
+func appendStandaloneResponsesToolOutputAsUser(output gjson.Result, setContent func([]byte, gjson.Result) []byte, appendMessage func([]byte, bool) int) {
 	userMessage := []byte(`{"role":"user","content":""}`)
 	if output.Exists() {
 		userMessage = setContent(userMessage, output)
@@ -503,7 +507,7 @@ func appendStandaloneResponsesToolOutputAsUser(output gjson.Result, setContent f
 	if content.IsArray() && !content.Get("0").Exists() {
 		return
 	}
-	appendMessage(userMessage)
+	appendMessage(userMessage, false)
 }
 
 func setFunctionCallOutputContent(toolMessage []byte, output gjson.Result) []byte {
@@ -730,6 +734,6 @@ func combineOpenAIResponsesReasoning(existing, incoming string) string {
 // ConvertOpenAIResponsesRequestToOpenAIChatCompletionsChecked preserves the legacy conversion and reports emptied user turns.
 func ConvertOpenAIResponsesRequestToOpenAIChatCompletionsChecked(modelName string, rawJSON []byte, stream bool) ([]byte, error) {
 	var drops translatorcommon.UserTurnDrops
-	body := convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName, rawJSON, stream, &drops)
+	body := convertOpenAIResponsesRequestToOpenAIChatCompletions(modelName, rawJSON, stream, &drops, inlineToolMedia)
 	return body, drops.Err()
 }
