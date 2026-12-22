@@ -215,8 +215,8 @@ func TestIsCodexUsageLimitError(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isCodexUsageLimitError(tc.body); got != tc.want {
-				t.Fatalf("isCodexUsageLimitError = %v, want %v", got, tc.want)
+			if got := codexQuotaKind(tc.body) == codexUsageLimit; got != tc.want {
+				t.Fatalf("usage limit = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -312,4 +312,61 @@ func assertCodexErrorCode(t *testing.T, raw string, wantType string, wantCode st
 
 func itoa(v int64) string {
 	return strconv.FormatInt(v, 10)
+}
+
+// Exercise the same parsing order as the Codex WebSocket executor.
+func TestCodexWebsocketQuotaEnvelopes(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame string
+		status      int
+		account     bool
+		delay       time.Duration
+	}{
+		{"code only", `{"type":"error","error":{"code":"usage_limit_reached","resets_in_seconds":45}}`, 429, true, 45 * time.Second},
+		{"failed code", `{"type":"response.failed","response":{"error":{"code":" USAGE_LIMIT_REACHED ","resets_in_seconds":45}}}`, 429, true, 45 * time.Second},
+		{"wrapped", `{"type":"error","status":429,"body":{"error":{"code":"usage_limit_reached","resets_in_seconds":45}},"headers":{"Retry-After":"2"}}`, 429, true, 45 * time.Second},
+		{"top level", `{"type":"error","status":429,"error_type":"usage_limit_reached","resets_in_seconds":45}`, 429, true, 45 * time.Second},
+		{"failed top level", `{"type":"response.failed","code":"model_cooldown","retry_after_ms":1250}`, 429, false, 1250 * time.Millisecond},
+		{"model type", `{"type":"error","error":{"type":"model_cooldown","retry_after_ms":3000}}`, 429, false, 3 * time.Second},
+		{"model reset", `{"type":"error","code":"model_cooldown","reset_seconds":15}`, 429, false, 15 * time.Second},
+		{"model overflow", `{"type":"error","code":"model_cooldown","retry_after_ms":9223372036854775807}`, 429, false, 0},
+		{"model header", `{"type":"error","error":{"code":"model_cooldown"},"headers":{"retry-after":"45"}}`, 429, false, 45 * time.Second},
+		{"failed header", `{"type":"response.failed","response":{"error":{"code":"model_cooldown"}},"headers":{"retry-after":"3"}}`, 429, false, 3 * time.Second},
+		{"model scope wins", `{"type":"error","status":429,"error":{"code":"model_cooldown","type":"usage_limit_reached","resets_in_seconds":45}}`, 429, false, 45 * time.Second},
+		{"generic", `{"type":"error","error":{"message":"usage_limit_reached model_cooldown"}}`, 502, false, 0},
+		{"unrelated", `{"type":"response.failed","response":{"error":{"code":"not_model_cooldown"}}}`, 502, false, 0},
+		{"rate limit", `{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","resets_in_seconds":45}}}`, 429, false, 0},
+		{"authentication", `{"type":"error","status":401,"error":{"code":"invalid_api_key"}}`, 401, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := []byte(tc.frame)
+			err, ok := parseCodexWebsocketError(data)
+			if !ok {
+				terminal, _, found := codexTerminalFailureErr(data)
+				if !found {
+					t.Fatal("missing terminal error")
+				}
+				err = terminal
+			}
+			var failure interface {
+				StatusCode() int
+				IsCredentialScoped() bool
+				RetryAfter() *time.Duration
+			}
+			if !errors.As(err, &failure) {
+				t.Fatalf("unexpected error type %T", err)
+			}
+			if failure.StatusCode() != tc.status || failure.IsCredentialScoped() != tc.account {
+				t.Errorf("status=%d account=%v", failure.StatusCode(), failure.IsCredentialScoped())
+			}
+			retry := failure.RetryAfter()
+			if tc.delay == 0 {
+				if retry != nil {
+					t.Errorf("unexpected retry %v", *retry)
+				}
+			} else if retry == nil || *retry != tc.delay {
+				t.Errorf("missing or incorrect retry, want %s", tc.delay)
+			}
+		})
+	}
 }

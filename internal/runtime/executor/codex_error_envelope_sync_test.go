@@ -86,7 +86,7 @@ func TestCodexSyncErrorRecognitionAndQuotaContractsRemain(t *testing.T) {
 	}{
 		{`{"type":"error","status":401,"error":{"type":"authentication_error","message":"rejected"}}`, 401, false, false},
 		{`{"type":"error","status":429,"error":{"type":"usage_limit_reached","message":"quota exhausted"}}`, 429, true, false},
-		{`{"type":"error","status":429,"error":{"code":"usage_limit_reached","message":"quota exhausted"}}`, 429, false, false},
+		{`{"type":"error","status":429,"error":{"code":"usage_limit_reached","message":"quota exhausted"}}`, 429, true, false},
 		{`{"type":"error","status":429,"error":{"code":"websocket_connection_limit_reached"}}`, 429, false, true},
 	} {
 		err, ok := parseCodexWebsocketError([]byte(tc.payload))

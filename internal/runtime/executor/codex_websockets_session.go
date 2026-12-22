@@ -812,6 +812,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 		}
 
 		payload = bytes.TrimSpace(payload)
+		quota := false
 		if len(payload) > 0 {
 			eventType := gjson.GetBytes(payload, "type").String()
 			if eventType != "" {
@@ -842,6 +843,7 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 				}
 			} else if isTerminalEvent(eventType) {
 				failure := eventType == "error" || eventType == "response.failed"
+				quota = failure && codexQuotaKind(payload) != ""
 				if failure && responseID == "" {
 					responseID = gjson.GetBytes(payload, "response_id").String()
 				}
@@ -871,9 +873,18 @@ func (e *CodexWebsocketsExecutor) readUpstreamLoop(sess *codexWebsocketSession, 
 		if ch == nil {
 			continue
 		}
+		// A terminal quota belongs to the active attempt. Retire the upstream
+		// without letting its disconnect subscriber (or an immediate EOF) close
+		// the client before the conductor records the cooldown and delivers Err.
+		if quota {
+			e.invalidateUpstreamConnWithoutDisconnectNotify(sess, conn, "terminal_quota", nil)
+		}
 		select {
 		case ch <- codexWebsocketRead{conn: conn, msgType: msgType, payload: payload}:
 		case <-done:
+		}
+		if quota {
+			return
 		}
 	}
 }

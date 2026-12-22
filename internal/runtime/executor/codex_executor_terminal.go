@@ -2,6 +2,7 @@ package executor
 
 import (
 	"bytes"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -137,7 +138,11 @@ func codexTerminalStreamErr(eventData []byte) (statusErr, []byte, bool) {
 	if !ok || !codexTerminalStreamErrShouldHandle(body) {
 		return statusErr{}, nil, false
 	}
-	return newCodexStatusErr(http.StatusBadRequest, body), body, true
+	err := newCodexStatusErr(http.StatusBadRequest, body)
+	if err.code == http.StatusTooManyRequests && err.retryAfter == nil && codexQuotaKind(body) != "" {
+		err.retryAfter = helps.OpenAICompatRetryAfter(err.code, parseCodexWebsocketErrorHeaders(eventData), nil, time.Now())
+	}
+	return err, body, true
 }
 
 func codexTerminalFailureErr(eventData []byte) (statusErr, []byte, bool) {
@@ -194,7 +199,7 @@ func codexTerminalFailureBody(eventData []byte) ([]byte, bool) {
 			break
 		}
 	}
-	if len(body) == 0 && eventType == "error" {
+	if len(body) == 0 && (eventType == "error" || codexQuotaKind(eventData) != "") {
 		body = codexTerminalTopLevelErrorBody(eventData)
 	}
 	if len(body) == 0 {
@@ -210,7 +215,7 @@ func codexTerminalStreamErrShouldHandle(body []byte) bool {
 	if codexTerminalErrorIsContextLength(body) {
 		return true
 	}
-	if isCodexUsageLimitError(body) || isCodexModelCapacityError(body) {
+	if codexQuotaKind(body) != "" || isCodexModelCapacityError(body) {
 		return true
 	}
 	code, _, ok := codexStatusErrorClassification(http.StatusBadRequest, body)
@@ -268,6 +273,13 @@ func codexTerminalTopLevelErrorBody(eventData []byte) []byte {
 	if param != "" {
 		body, _ = sjson.SetBytes(body, "error.param", param)
 	}
+	if codexQuotaKind(body) != "" {
+		for _, field := range []string{"resets_at", "resets_in_seconds", "retry_after_ms", "reset_seconds"} {
+			if v := gjson.GetBytes(eventData, field); v.Type == gjson.Number || v.Type == gjson.String {
+				body, _ = sjson.SetRawBytes(body, "error."+field, []byte(v.Raw))
+			}
+		}
+	}
 	if strings.TrimSpace(gjson.GetBytes(body, "error.message").String()) == "" {
 		if code != "" {
 			body, _ = sjson.SetBytes(body, "error.message", code)
@@ -290,8 +302,9 @@ func codexTerminalErrorIsContextLength(body []byte) bool {
 
 func newCodexStatusErr(statusCode int, body []byte) statusErr {
 	errCode := statusCode
-	credentialScoped := isCodexUsageLimitError(body)
-	if isCodexModelCapacityError(body) || credentialScoped {
+	kind := codexQuotaKind(body)
+	credentialScoped := kind == codexUsageLimit
+	if kind != "" || isCodexModelCapacityError(body) {
 		errCode = http.StatusTooManyRequests
 	}
 	body = classifyCodexStatusError(errCode, body)
@@ -372,46 +385,79 @@ func isCodexModelCapacityError(errorBody []byte) bool {
 	return false
 }
 
-// isCodexUsageLimitError reports whether the error body represents a Codex
-// quota/plan-limit exhaustion (error.type == "usage_limit_reached"). This is the
-// signal Codex emits when a credential's usage quota is depleted, and it carries
-// reset timing (resets_at/resets_in_seconds) parsed by parseCodexRetryAfter.
-// Transient per-minute rate limits (rate_limit_error/rate_limit_exceeded) are
-// intentionally excluded, as they should be retried rather than cooled down.
-func isCodexUsageLimitError(errorBody []byte) bool {
-	if len(errorBody) == 0 {
-		return false
-	}
-	candidates := []string{
-		gjson.GetBytes(errorBody, "error.type").String(),
-		gjson.GetBytes(errorBody, "type").String(),
-	}
-	for _, candidate := range candidates {
-		if strings.EqualFold(strings.TrimSpace(candidate), "usage_limit_reached") {
-			return true
+const (
+	codexUsageLimit    = "usage_limit_reached"
+	codexModelCooldown = "model_cooldown"
+)
+
+// Match structured identifiers only. An explicit model limit must never
+// suspend a sibling model, even if the other field reports a generic quota.
+func codexQuotaDetailKind(detail gjson.Result) string {
+	kind := ""
+	for _, field := range []string{"code", "type", "error_type"} {
+		switch strings.ToLower(strings.TrimSpace(detail.Get(field).String())) {
+		case codexModelCooldown:
+			return codexModelCooldown
+		case codexUsageLimit:
+			kind = codexUsageLimit
 		}
 	}
-	return false
+	return kind
+}
+
+// Use the same envelope precedence as the terminal and status-bearing WS
+// parsers. The scope and reset must come from the same error.
+func codexQuotaDetail(body []byte) gjson.Result {
+	root := gjson.ParseBytes(body)
+	paths := []string{"error", "body.error", "response.error"}
+	switch root.Get("type").String() {
+	case "response.failed":
+		paths = []string{"response.error", "error", "body.error"}
+	case "error":
+		if root.Get("status").Int() > 0 || root.Get("status_code").Int() > 0 {
+			paths = []string{"body.error", "error", "response.error"}
+		}
+	}
+	for _, path := range paths {
+		if detail := root.Get(path); detail.Exists() && detail.Type != gjson.Null {
+			return detail
+		}
+	}
+	return root
+}
+
+func codexQuotaKind(body []byte) string {
+	return codexQuotaDetailKind(codexQuotaDetail(body))
 }
 
 func parseCodexRetryAfter(statusCode int, errorBody []byte, now time.Time) *time.Duration {
 	if statusCode != http.StatusTooManyRequests || len(errorBody) == 0 {
 		return nil
 	}
-	for _, quota := range []gjson.Result{gjson.GetBytes(errorBody, "error"), gjson.ParseBytes(errorBody)} {
-		if !strings.EqualFold(strings.TrimSpace(quota.Get("type").String()), "usage_limit_reached") {
-			continue
-		}
-		if resetsAt := quota.Get("resets_at").Int(); resetsAt > 0 {
-			resetAtTime := time.Unix(resetsAt, 0)
-			if resetAtTime.After(now) {
-				retryAfter := resetAtTime.Sub(now)
-				return &retryAfter
-			}
-		}
-		if resetsInSeconds := quota.Get("resets_in_seconds").Int(); resetsInSeconds > 0 {
-			retryAfter := helps.RetryAfterSeconds(resetsInSeconds)
+	quota := codexQuotaDetail(errorBody)
+	kind := codexQuotaDetailKind(quota)
+	if kind == "" {
+		return nil
+	}
+	if resetsAt := quota.Get("resets_at").Int(); resetsAt > 0 {
+		resetAtTime := time.Unix(resetsAt, 0)
+		if resetAtTime.After(now) {
+			retryAfter := resetAtTime.Sub(now)
 			return &retryAfter
+		}
+	}
+	if resetsInSeconds := quota.Get("resets_in_seconds").Int(); resetsInSeconds > 0 {
+		retryAfter := helps.RetryAfterSeconds(resetsInSeconds)
+		return &retryAfter
+	}
+	if kind == codexModelCooldown {
+		if seconds := quota.Get("reset_seconds").Int(); seconds > 0 {
+			delay := helps.RetryAfterSeconds(seconds)
+			return &delay
+		}
+		if ms := quota.Get("retry_after_ms").Int(); ms > 0 && ms <= math.MaxInt64/int64(time.Millisecond) {
+			delay := time.Duration(ms) * time.Millisecond
+			return &delay
 		}
 	}
 	return nil
@@ -432,6 +478,9 @@ func newCodexBootstrapOverloadErr(body []byte) statusErr {
 // Only these failures justify replacing the whole attempt during bootstrap; every other terminal
 // failure keeps the original in-stream delivery semantics so downstream behaviour is unchanged.
 func isCodexOverloadBootstrapFailure(body []byte) bool {
+	if codexQuotaKind(body) != "" {
+		return false
+	}
 	if isCodexModelCapacityError(body) {
 		return true
 	}

@@ -43,9 +43,17 @@ func parseCodexWebsocketError(payload []byte) (error, bool) {
 
 	out := buildCodexWebsocketErrorPayload(payload, status)
 	headers := parseCodexWebsocketErrorHeaders(payload)
-	statusError := statusErr{code: status, msg: string(out), credentialScoped: isCodexUsageLimitError(out)}
-	if retryAfter := parseCodexRetryAfter(status, out, time.Now()); retryAfter != nil {
+	kind := codexQuotaKind(out)
+	if kind != "" {
+		status = http.StatusTooManyRequests
+		out, _ = sjson.SetBytes(out, "status", status)
+	}
+	statusError := statusErr{code: status, msg: string(out), credentialScoped: kind == codexUsageLimit}
+	now := time.Now()
+	if retryAfter := parseCodexRetryAfter(status, out, now); retryAfter != nil {
 		statusError.retryAfter = retryAfter
+	} else if kind != "" {
+		statusError.retryAfter = helps.OpenAICompatRetryAfter(status, headers, nil, now)
 	} else if isCodexWebsocketConnectionLimitError(payload) {
 		retryAfter := time.Duration(0)
 		statusError.retryAfter = &retryAfter
@@ -102,6 +110,12 @@ func buildCodexWebsocketErrorPayload(payload []byte, status int) []byte {
 		}
 	}
 
+	if codexQuotaKind(payload) != "" {
+		if body := codexTerminalTopLevelErrorBody(payload); len(body) > 0 {
+			out, _ = sjson.SetRawBytes(out, "error", []byte(gjson.GetBytes(body, "error").Raw))
+			return out
+		}
+	}
 	out, _ = sjson.SetBytes(out, "error.type", "server_error")
 	out, _ = sjson.SetBytes(out, "error.message", http.StatusText(status))
 	return out
