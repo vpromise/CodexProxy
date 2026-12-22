@@ -135,7 +135,7 @@ func TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx context.Context, he
 	case from == sdktranslator.FormatClaude && to == sdktranslator.FormatOpenAI:
 		translated, errTranslate = openaiclaude.ConvertClaudeRequestToOpenAIWithCompatChecked(model, payload, stream)
 	case from == sdktranslator.FormatOpenAI && to == sdktranslator.FormatClaude:
-		translated, errTranslate = openaichatclaude.ConvertOpenAIRequestToClaudeWithCompatChecked(model, payload, stream)
+		translated, errTranslate = openaichatclaude.ConvertChatWithCompatCheckedContext(ctx, model, payload, stream)
 	case from == sdktranslator.FormatOpenAIResponse && to == sdktranslator.FormatClaude:
 		translated, errTranslate = responsesclaude.ConvertOpenAIResponsesRequestToClaudeWithCompatChecked(model, payload, stream)
 	default:

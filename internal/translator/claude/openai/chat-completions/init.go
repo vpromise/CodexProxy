@@ -1,17 +1,15 @@
 package chat_completions
 
 import (
-	. "github.com/router-for-me/CLIProxyAPI/v7/internal/constant"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/interfaces"
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/translator/translator"
+	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 )
 
 func init() {
-	translator.RegisterChecked(
-		OpenAI,
-		Claude,
-		ConvertOpenAIRequestToClaudeChecked,
-		interfaces.TranslateResponse{
+	sdktranslator.Default().RegisterCheckedRequestContext(
+		sdktranslator.FormatOpenAI,
+		sdktranslator.FormatClaude,
+		convertChatRequestChecked,
+		sdktranslator.ResponseTransform{
 			Stream:    ConvertClaudeResponseToOpenAI,
 			NonStream: ConvertClaudeResponseToOpenAINonStream,
 		},

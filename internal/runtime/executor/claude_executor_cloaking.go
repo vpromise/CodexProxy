@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -16,6 +17,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
+	chatclaude "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/claude/openai/chat-completions"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	log "github.com/sirupsen/logrus"
@@ -312,7 +314,7 @@ func checkSystemInstructionsWithMode(payload []byte, strictMode bool) []byte {
 // top-level prefix. The convenience wrapper retains API-key placement; runtime
 // callers pass the credential-specific policy to the underlying helper.
 func checkSystemInstructionsWithSigningMode(payload []byte, strictMode bool, cchSigning bool, version, entrypoint, workload string) []byte {
-	return checkSystemInstructionsWithSigningModeAt(payload, strictMode, cchSigning, version, entrypoint, workload, time.Now(), false, "", "", true)
+	return checkSystemInstructionsWithSigningModeAt(context.Background(), payload, strictMode, cchSigning, version, entrypoint, workload, time.Now(), false, "", "", true)
 }
 
 // isClaudeFable51Model reports whether the model is specifically Fable 5.1 / Mythos 5.1,
@@ -332,6 +334,7 @@ func isClaudeFable51Model(model string) bool {
 }
 
 func checkSystemInstructionsWithSigningModeAt(
+	ctx context.Context,
 	payload []byte,
 	strictMode bool,
 	cchSigning bool,
@@ -358,7 +361,7 @@ func checkSystemInstructionsWithSigningModeAt(
 		return injectClaudeCodeCurrentDate(payload, now)
 	}
 
-	forwardedSystemBlocks := collectForwardedClaudeSystemPromptBlocks(system)
+	forwardedSystemBlocks, controls := collectClaudeSystemBlocks(system, chatclaude.ChatSystemTurnsEnabled(ctx))
 	if len(forwardedSystemBlocks) == 0 {
 		return injectClaudeCodeCurrentDate(payload, now)
 	}
@@ -380,7 +383,7 @@ func checkSystemInstructionsWithSigningModeAt(
 		// Unknown and future model IDs optimistically use the authoritative
 		// mid-conversation system role. Only empirically unsupported legacy IDs
 		// stay on the user-reminder compatibility path.
-		payload = insertClaudeMidConversationSystemMessages(payload, forwardedSystemBlocks)
+		payload = insertClaudeSystemTurns(payload, forwardedSystemBlocks, controls)
 	}
 	return injectClaudeCodeCurrentDate(payload, now)
 }
@@ -393,10 +396,10 @@ func checkSystemInstructionsWithSigningModeAt(
 // tokens aligned with the request the caller is about to send while preventing a
 // third-party system prompt from reaching Anthropic in the system slot.
 func relocateClaudeSystemPromptForCountTokens(payload []byte, strictMode bool) []byte {
-	return relocateClaudeSystemPromptForCountTokensWithPolicy(payload, strictMode, true)
+	return relocateClaudeSystemPromptForCountTokensWithPolicy(context.Background(), payload, strictMode, true)
 }
 
-func relocateClaudeSystemPromptForCountTokensWithPolicy(payload []byte, strictMode, keepCallerSystemTopLevel bool) []byte {
+func relocateClaudeSystemPromptForCountTokensWithPolicy(ctx context.Context, payload []byte, strictMode, keepCallerSystemTopLevel bool) []byte {
 	system := gjson.GetBytes(payload, "system")
 	if !system.Exists() {
 		return payload
@@ -404,8 +407,9 @@ func relocateClaudeSystemPromptForCountTokensWithPolicy(payload []byte, strictMo
 	// Strict mode drops caller prompts on the Messages path, so it must not
 	// reintroduce them here either.
 	var forwardedSystemBlocks []string
+	var controls []gjson.Result
 	if !strictMode {
-		forwardedSystemBlocks = collectForwardedClaudeSystemPromptBlocks(system)
+		forwardedSystemBlocks, controls = collectClaudeSystemBlocks(system, chatclaude.ChatSystemTurnsEnabled(ctx))
 	}
 	if len(forwardedSystemBlocks) == 0 {
 		updated, _ := sjson.DeleteBytes(payload, "system")
@@ -437,7 +441,7 @@ func relocateClaudeSystemPromptForCountTokensWithPolicy(payload []byte, strictMo
 		updated, _ := sjson.SetRawBytes(payload, "system", []byte("["+strings.Join(blocks, ",")+"]"))
 		return updated
 	}
-	return insertClaudeMidConversationSystemMessages(payload, forwardedSystemBlocks)
+	return insertClaudeSystemTurns(payload, forwardedSystemBlocks, controls)
 }
 
 // claudeLegacySystemReminderModels lists the official Anthropic model IDs and
@@ -595,25 +599,37 @@ func validateClaudeCallerSystemBlocks(system gjson.Result) error {
 }
 
 func collectForwardedClaudeSystemPromptBlocks(system gjson.Result) []string {
-	var blocks []string
-	appendText := func(text string) {
+	texts, _ := collectClaudeSystemBlocks(system, false)
+	return texts
+}
+
+// Keep each leading Chat instruction's cache boundary when relocating it
+// next to in-place system turns. Other formats retain text-only matching.
+func collectClaudeSystemBlocks(system gjson.Result, preserveCache bool) (texts []string, controls []gjson.Result) {
+	appendText := func(text string, part gjson.Result) {
 		if strings.TrimSpace(text) == "" || util.IsClaudeCodeAttributionSystemText(text) || text == claudeCodeCLIIdentity {
 			return
 		}
-		blocks = append(blocks, text)
+		texts = append(texts, text)
+		if preserveCache {
+			cc := part.Get("cache_control")
+			if !isValidTopClaudeCacheControl(cc) {
+				cc = gjson.Parse(`{"type":"ephemeral"}`)
+			}
+			controls = append(controls, cc)
+		}
 	}
-
 	if system.IsArray() {
 		system.ForEach(func(_, part gjson.Result) bool {
 			if part.Get("type").String() == "text" {
-				appendText(part.Get("text").String())
+				appendText(part.Get("text").String(), part)
 			}
 			return true
 		})
 	} else if system.Type == gjson.String {
-		appendText(system.String())
+		appendText(system.String(), gjson.Result{})
 	}
-	return blocks
+	return texts, controls
 }
 
 // buildTextBlock constructs a JSON text block with JSON.stringify-compatible
@@ -773,6 +789,10 @@ func claudeMidConversationSystemMessagesAtEnd(payload []byte) bool {
 }
 
 func insertClaudeMidConversationSystemMessages(payload []byte, texts []string) []byte {
+	return insertClaudeSystemTurns(payload, texts, nil)
+}
+
+func insertClaudeSystemTurns(payload []byte, texts []string, controls []gjson.Result) []byte {
 	firstUserIdx := firstClaudeUserMessageIndex(payload)
 	if firstUserIdx < 0 || len(texts) == 0 {
 		return payload
@@ -792,6 +812,11 @@ func insertClaudeMidConversationSystemMessages(payload []byte, texts []string) [
 				matches = false
 				break
 			}
+			if controls != nil && (message.Get("content.#").Int() != 1 ||
+				!reflect.DeepEqual(message.Get("content.0.cache_control").Value(), controls[idx].Value())) {
+				matches = false
+				break
+			}
 		}
 		if matches {
 			return payload
@@ -799,8 +824,12 @@ func insertClaudeMidConversationSystemMessages(payload []byte, texts []string) [
 	}
 
 	systemMessages := make([]string, 0, len(texts))
-	for _, text := range texts {
-		content := "[" + buildTextBlock(text, &claudeCodeCacheControl) + "]"
+	for idx, text := range texts {
+		block := buildTextBlock(text, &claudeCodeCacheControl)
+		if controls != nil {
+			block, _ = sjson.SetRaw(block, "cache_control", controls[idx].Raw)
+		}
+		content := "[" + block + "]"
 		systemMessages = append(systemMessages, `{"role":"system","content":`+content+"}")
 	}
 	rawMessages := make([]string, 0, len(messageBlocks)+len(systemMessages))
@@ -1473,6 +1502,7 @@ func applyCloakingInternal(
 	}
 
 	payload = checkSystemInstructionsWithSigningModeAt(
+		ctx,
 		payload,
 		settings.strictMode,
 		cchSigning,

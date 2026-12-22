@@ -449,3 +449,26 @@ func TestInactiveTranslationStagesAndReload(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckedRequestContextRetainsErrorsAndLegacyRegistration(t *testing.T) {
+	type key struct{}
+	r := NewRegistry()
+	h := &fakePluginHooks{}
+	r.SetPluginHooks(h)
+	r.RegisterCheckedRequestContext(FormatOpenAI, FormatClaude, func(ctx context.Context, model string, body []byte, stream bool) ([]byte, error) {
+		if ctx.Value(key{}) != "pinned" {
+			t.Fatal("missing request policy")
+		}
+		return body, context.Canceled
+	}, ResponseTransform{})
+	ctx := context.WithValue(t.Context(), key{}, "pinned")
+	_, err := r.TranslateRequestCheckedContext(ctx, FormatOpenAI, FormatClaude, "m", []byte(`{}`), true)
+	if err != context.Canceled || len(h.calls) != 1 || h.calls[0] != "normalize-request" {
+		t.Fatalf("error=%v hooks=%v", err, h.calls)
+	}
+	r.Register(FormatOpenAI, FormatClaude, func(string, []byte, bool) []byte { return []byte(`{"legacy":true}`) }, ResponseTransform{})
+	got, err := r.TranslateRequestCheckedContext(ctx, FormatOpenAI, FormatClaude, "m", []byte(`{}`), false)
+	if err != nil || !gjson.GetBytes(got, "legacy").Bool() || len(h.calls) != 2 {
+		t.Fatalf("legacy replacement failed: %s, %v, %v", got, err, h.calls)
+	}
+}

@@ -10,10 +10,13 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+// CheckedRequestTransformContext receives request-scoped conversion policy.
+type CheckedRequestTransformContext func(context.Context, string, []byte, bool) ([]byte, error)
+
 // Registry manages translation functions across schemas.
 type Registry struct {
 	mu        sync.RWMutex
-	requests  map[Format]map[Format]CheckedRequestTransform
+	requests  map[Format]map[Format]CheckedRequestTransformContext
 	responses map[Format]map[Format]ResponseTransform
 	hooks     PluginHooks
 }
@@ -21,7 +24,7 @@ type Registry struct {
 // NewRegistry constructs an empty translator registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		requests:  make(map[Format]map[Format]CheckedRequestTransform),
+		requests:  make(map[Format]map[Format]CheckedRequestTransformContext),
 		responses: make(map[Format]map[Format]ResponseTransform),
 	}
 }
@@ -37,11 +40,22 @@ func (r *Registry) Register(from, to Format, request RequestTransform, response 
 
 // RegisterCheckedRequest stores a converter that can reject unrepresentable input.
 func (r *Registry) RegisterCheckedRequest(from, to Format, request CheckedRequestTransform, response ResponseTransform) {
+	var fn CheckedRequestTransformContext
+	if request != nil {
+		fn = func(_ context.Context, model string, body []byte, stream bool) ([]byte, error) {
+			return request(model, body, stream)
+		}
+	}
+	r.RegisterCheckedRequestContext(from, to, fn, response)
+}
+
+// RegisterCheckedRequestContext registers a converter that needs request-scoped policy.
+func (r *Registry) RegisterCheckedRequestContext(from, to Format, request CheckedRequestTransformContext, response ResponseTransform) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	if _, ok := r.requests[from]; !ok {
-		r.requests[from] = make(map[Format]CheckedRequestTransform)
+		r.requests[from] = make(map[Format]CheckedRequestTransformContext)
 	}
 	if request != nil {
 		r.requests[from][to] = request
@@ -79,8 +93,17 @@ func (r *Registry) TranslateRequest(from, to Format, model string, rawJSON []byt
 
 // TranslateRequestChecked retains normalization order and propagates conversion errors.
 func (r *Registry) TranslateRequestChecked(from, to Format, model string, rawJSON []byte, stream bool) ([]byte, error) {
+	return r.TranslateRequestCheckedContext(context.Background(), from, to, model, rawJSON, stream)
+}
+
+// TranslateRequestCheckedContext carries policy to the native converter.
+// Plugin hooks retain their existing contexts and invocation order.
+func (r *Registry) TranslateRequestCheckedContext(ctx context.Context, from, to Format, model string, rawJSON []byte, stream bool) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	r.mu.RLock()
-	var fn CheckedRequestTransform
+	var fn CheckedRequestTransformContext
 	if byTarget, ok := r.requests[from]; ok {
 		fn = byTarget[to]
 	}
@@ -91,7 +114,7 @@ func (r *Registry) TranslateRequestChecked(from, to Format, model string, rawJSO
 	if fn != nil {
 		summaryConfig := thinking.ExtractSummaryConfig(rawJSON, from.String())
 		var errTranslate error
-		body, errTranslate = fn(model, body, stream)
+		body, errTranslate = fn(ctx, model, body, stream)
 		body = thinking.ApplySummaryConfigForModel(body, to.String(), model, summaryConfig)
 		if hasActiveRequestNormalizer(hooks) {
 			// Request normalizers run after native translation and own the final

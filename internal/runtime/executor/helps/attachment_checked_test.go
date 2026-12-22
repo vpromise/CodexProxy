@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
+	chatclaude "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/claude/openai/chat-completions"
 	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
 	"github.com/tidwall/gjson"
 )
@@ -131,5 +132,23 @@ func TestCheckedTranslationKeepsNativeAndSystemOnlyInputs(t *testing.T) {
 	_, err = TranslateRequestWithAPIKeyModelCompatibilityChecked(t.Context(), nil, nil, sdktranslator.FormatOpenAI, sdktranslator.FormatClaude, "claude-opus-5", []byte(`{"messages":[{"role":"system","content":"instructions"}]}`), false, false)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClaudeChatPlacementCheckedPair(t *testing.T) {
+	payload := []byte(`{"messages":[{"role":"user","content":"a"},{"role":"developer","content":"b"}]}`)
+	for _, compat := range []bool{false, true} {
+		for _, inPlace := range []bool{false, true} {
+			ctx := chatclaude.WithChatSystemPlacement(t.Context(), inPlace)
+			original, working, err := TranslateRequestPairWithAPIKeyModelCompatibilityChecked(ctx, nil, nil, sdktranslator.FormatOpenAI, sdktranslator.FormatClaude, "claude-opus-5", payload, bytes.Clone(payload), true, compat)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, b := range [][]byte{original, working} {
+				if (gjson.GetBytes(b, "messages.1.role").String() == "system") != inPlace || gjson.GetBytes(b, "system.0.text").Exists() == inPlace {
+					t.Fatalf("compat=%v inPlace=%v: %s", compat, inPlace, b)
+				}
+			}
+		}
 	}
 }

@@ -6,6 +6,7 @@
 package chat_completions
 
 import (
+	"context"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
@@ -34,16 +35,49 @@ import (
 // Returns:
 //   - []byte: The transformed request data in Claude Code API format
 func ConvertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream bool) []byte {
-	return convertOpenAIRequestToClaude(modelName, inputRawJSON, stream, false, nil)
+	return convertOpenAIRequestToClaude(context.Background(), modelName, inputRawJSON, stream, false, nil)
 }
 
 // ConvertOpenAIRequestToClaudeWithCompat preserves assistant reasoning content
 // as an unsigned thinking block for configured compatibility endpoints.
 func ConvertOpenAIRequestToClaudeWithCompat(modelName string, inputRawJSON []byte, stream bool) []byte {
-	return convertOpenAIRequestToClaude(modelName, inputRawJSON, stream, true, nil)
+	return convertOpenAIRequestToClaude(context.Background(), modelName, inputRawJSON, stream, true, nil)
 }
 
-func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream, preserveEmptyThinkingBlocks bool, drops *common.UserTurnDrops) []byte {
+type chatSystemPlacementKey struct{}
+
+// WithChatSystemPlacement pins the executor's wire decision for this request.
+func WithChatSystemPlacement(ctx context.Context, inPlace bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, chatSystemPlacementKey{}, inPlace)
+}
+
+// ChatSystemTurnsEnabled reports whether the executor selected in-place
+// placement for this Chat request. Other source formats have no pin.
+func ChatSystemTurnsEnabled(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	inPlace, _ := ctx.Value(chatSystemPlacementKey{}).(bool)
+	return inPlace
+}
+
+// SupportsChatSystemTurns limits the new placement to known Claude models.
+// Unknown gateway aliases retain the existing top-level conversion.
+func SupportsChatSystemTurns(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	model = model[strings.LastIndexByte(model, '/')+1:]
+	switch model {
+	case "claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5", "claude-sonnet-5-5",
+		"claude-haiku-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2":
+		return true
+	}
+	return false
+}
+
+func convertOpenAIRequestToClaude(ctx context.Context, modelName string, inputRawJSON []byte, stream, preserveEmptyThinkingBlocks bool, drops *common.UserTurnDrops) []byte {
 	rawJSON := inputRawJSON
 
 	userID := common.DeriveClaudeUserID(rawJSON)
@@ -163,6 +197,11 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 		})
 		emittedToolResults := map[string]struct{}{}
 
+		inPlace, pinned := ctx.Value(chatSystemPlacementKey{}).(bool)
+		if !pinned {
+			inPlace = SupportsChatSystemTurns(modelName)
+		}
+		conversationStarted := false
 		systemBlocks := make([][]byte, 0)
 		messageAccumulator := common.NewClaudeMessageAccumulator(int(root.Get("messages.#").Int()))
 		messages.ForEach(func(_, message gjson.Result) bool {
@@ -170,10 +209,8 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 			contentResult := message.Get("content")
 
 			switch role {
-			// Developer messages rank with system messages in OpenAI's instruction
-			// hierarchy, so both become top-level Claude system blocks. Dropping the
-			// developer role, as this translator used to, silently removed operator
-			// instructions from the upstream request.
+			// Leading instructions stay in system. Later instructions keep
+			// their own turn when the selected Claude wire supports it.
 			case "system", "developer":
 				systemStart := len(systemBlocks)
 				if contentResult.Exists() && contentResult.Type == gjson.String && strings.TrimSpace(contentResult.String()) != "" {
@@ -209,7 +246,12 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 						}
 					}
 				}
+				if inPlace && conversationStarted && len(systemBlocks) > systemStart {
+					messageAccumulator.QueueSystemTurn(systemBlocks[systemStart:])
+					systemBlocks = systemBlocks[:systemStart]
+				}
 			case "user", "assistant":
+				conversationStarted = true
 				contentBlocks := make([][]byte, 0, 4)
 				if preserveEmptyThinkingBlocks && role == "assistant" {
 					if reasoningContent := message.Get("reasoning_content"); reasoningContent.Type == gjson.String && strings.TrimSpace(reasoningContent.String()) != "" {
@@ -292,6 +334,7 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 				messageAccumulator.Append(msg)
 
 			case "tool":
+				conversationStarted = true
 				// Handle tool result messages conversion
 				rawID := message.Get("tool_call_id").String()
 				toolCallID := util.SanitizeClaudeToolID(rawID)
@@ -325,12 +368,13 @@ func convertOpenAIRequestToClaude(modelName string, inputRawJSON []byte, stream,
 			return true
 		})
 
+		messageBlocks := messageAccumulator.Messages()
+		systemBlocks = append(systemBlocks, messageAccumulator.UnemittedSystemBlocks()...)
 		if formatInstruction != "" {
 			block := []byte(`{"type":"text","text":""}`)
 			block, _ = sjson.SetBytes(block, "text", formatInstruction)
 			systemBlocks = append(systemBlocks, block)
 		}
-		messageBlocks := messageAccumulator.Messages()
 
 		// Preserve a minimal conversational turn for system-only inputs.
 		// Claude payloads with top-level system instructions but no messages are risky for downstream validation.
@@ -614,14 +658,26 @@ func convertOpenAIToolResultContent(content gjson.Result) (string, bool) {
 
 // ConvertOpenAIRequestToClaudeChecked preserves the legacy conversion and reports emptied user turns.
 func ConvertOpenAIRequestToClaudeChecked(modelName string, rawJSON []byte, stream bool) ([]byte, error) {
+	return convertChatRequestChecked(context.Background(), modelName, rawJSON, stream)
+}
+
+func convertChatRequestChecked(ctx context.Context, modelName string, rawJSON []byte, stream bool) ([]byte, error) {
 	var drops common.UserTurnDrops
-	body := convertOpenAIRequestToClaude(modelName, rawJSON, stream, false, &drops)
+	body := convertOpenAIRequestToClaude(ctx, modelName, rawJSON, stream, false, &drops)
 	return body, drops.Err()
 }
 
 // ConvertOpenAIRequestToClaudeWithCompatChecked preserves the legacy conversion and reports emptied user turns.
 func ConvertOpenAIRequestToClaudeWithCompatChecked(modelName string, rawJSON []byte, stream bool) ([]byte, error) {
+	return ConvertChatWithCompatCheckedContext(context.Background(), modelName, rawJSON, stream)
+}
+
+// ConvertChatWithCompatCheckedContext preserves reasoning and request-scoped placement.
+func ConvertChatWithCompatCheckedContext(ctx context.Context, modelName string, rawJSON []byte, stream bool) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var drops common.UserTurnDrops
-	body := convertOpenAIRequestToClaude(modelName, rawJSON, stream, true, &drops)
+	body := convertOpenAIRequestToClaude(ctx, modelName, rawJSON, stream, true, &drops)
 	return body, drops.Err()
 }

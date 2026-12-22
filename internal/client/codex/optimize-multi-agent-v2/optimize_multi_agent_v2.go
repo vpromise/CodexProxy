@@ -1000,5 +1000,5 @@ func TranslateRequestWithCodexMultiAgentV2Checked(ctx context.Context, headers h
 	if from == sdktranslator.FormatOpenAIResponse && to != sdktranslator.FormatCodex && to != sdktranslator.FormatOpenAIResponse {
 		payload = RewriteCodexMultiAgentV2Input(ctx, headers, payload, cfg)
 	}
-	return sdktranslator.TranslateRequestChecked(from, to, model, payload, stream)
+	return sdktranslator.Default().TranslateRequestCheckedContext(ctx, from, to, model, payload, stream)
 }

@@ -4613,11 +4613,11 @@ func TestClaudeAdvisorDeclarationKeepsCallerSystemPlacementStable(t *testing.T) 
 
 	for _, body := range []string{initial + "}", strings.TrimSuffix(initial, "]") + continuation + "}"} {
 		wantCount := gjson.Get(body, "messages.#").Int()
-		messages := checkSystemInstructionsWithSigningModeAt([]byte(body), false, true, "2.1.280", "cli", "", time.Now(), false, "", "", false)
+		messages := checkSystemInstructionsWithSigningModeAt(t.Context(), []byte(body), false, true, "2.1.280", "cli", "", time.Now(), false, "", "", false)
 		if got := gjson.GetBytes(messages, "system.2.text").String(); got != "caller guidance" {
 			t.Errorf("Messages system block = %q, want top-level caller guidance", got)
 		}
-		count := relocateClaudeSystemPromptForCountTokensWithPolicy([]byte(body), false, false)
+		count := relocateClaudeSystemPromptForCountTokensWithPolicy(t.Context(), []byte(body), false, false)
 		if got := gjson.GetBytes(count, "system.0.text").String(); got != "caller guidance" {
 			t.Errorf("CountTokens system block = %q, want top-level caller guidance", got)
 		}

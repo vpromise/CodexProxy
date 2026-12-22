@@ -16,6 +16,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	sigcompat "github.com/router-for-me/CLIProxyAPI/v7/internal/signature"
+	chatclaude "github.com/router-for-me/CLIProxyAPI/v7/internal/translator/claude/openai/chat-completions"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
@@ -450,4 +451,14 @@ func stripEmptyAnthropicTextBlocks(body []byte, baseURL string) []byte {
 		}
 	}
 	return body
+}
+
+// Pin placement before translating both copies of a Chat request. Strict
+// cloaking must see every instruction in the top-level system field.
+func (e *ClaudeExecutor) pinChatSystemPlacement(ctx context.Context, auth *cliproxyauth.Auth, from sdktranslator.Format, model string, policy claudeWirePolicy, settings claudeCloakSettings) context.Context {
+	if from != sdktranslator.FormatOpenAI {
+		return ctx
+	}
+	inPlace := policy.Cloak && !settings.strictMode && !rebuildMidSystemMessageEnabled(e.cfg, auth) && chatclaude.SupportsChatSystemTurns(model)
+	return chatclaude.WithChatSystemPlacement(ctx, inPlace)
 }

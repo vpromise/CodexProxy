@@ -39,6 +39,8 @@ func (e *ClaudeExecutor) CountTokens(ctx context.Context, auth *cliproxyauth.Aut
 	// Use streaming translation to preserve function calling, except for claude.
 	stream := from != to
 	customNative := e.customNativeMessages(ctx, auth, req, from, baseURL)
+	// Local estimation has no upstream wire and keeps the original layout.
+	ctx = e.pinChatSystemPlacement(ctx, auth, from, baseModel, claudeWirePolicy{}, claudeCloakSettings{})
 	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.toolSchemaNormalizationTarget(customNative))
 	if errTranslate != nil {
 		return cliproxyexecutor.Response{}, errTranslate
@@ -175,6 +177,8 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	}
 	// Use streaming translation to preserve function calling, except for claude.
 	stream := from != to
+	policy, settings := resolveClaudeWirePolicy(e.cfg, auth, apiKey, confirmedClaudeCode)
+	ctx = e.pinChatSystemPlacement(ctx, auth, from, upstreamModel, policy, settings)
 	body, errTranslate := helps.TranslateRequestWithAPIKeyModelCompatibilityChecked(ctx, opts.Headers, e.cfg, from, to, baseModel, req.Payload, stream, helps.APIKeyModelIsCompat(req), e.toolSchemaNormalizationTarget(nativeWire || callerCache))
 	if errTranslate != nil {
 		return cliproxyexecutor.Response{}, errTranslate
@@ -215,7 +219,6 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	// that still have to hold: relocate the caller's system prompt into messages
 	// so its tokens stay counted, and obfuscate sensitive words exactly like the
 	// Messages path.
-	policy, settings := resolveClaudeWirePolicy(e.cfg, auth, apiKey, confirmedClaudeCode)
 	nativePrefix := nativeAnthropic && helps.ClaudeModelChecksThinkingPrefix(req, upstreamModel)
 	cloaked := !nativeWire && policy.Cloak && !preserveClaudeCallerCache(body, policy, settings, nativePrefix, callerCache)
 	nativePassthrough := confirmedClaudeCode && !cloaked
@@ -229,7 +232,7 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 				return cliproxyexecutor.Response{}, errSystem
 			}
 		}
-		body = relocateClaudeSystemPromptForCountTokensWithPolicy(body, settings.strictMode, !policy.OAuth)
+		body = relocateClaudeSystemPromptForCountTokensWithPolicy(ctx, body, settings.strictMode, !policy.OAuth)
 		if len(settings.sensitiveWords) > 0 {
 			body = helps.ObfuscateSensitiveWords(body, helps.BuildSensitiveWordMatcher(settings.sensitiveWords))
 		}

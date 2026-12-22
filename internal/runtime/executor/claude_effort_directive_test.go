@@ -69,8 +69,8 @@ func TestClaudeSystemPlacement_EffortDirectivePolicies(t *testing.T) {
 				name string
 				out  []byte
 			}{
-				{name: "messages", out: checkSystemInstructionsWithSigningModeAt(payload, false, false, helps.DefaultClaudeVersion(nil), "cli", "", time.Time{}, false, "", "", keepTopLevel)},
-				{name: "count tokens", out: relocateClaudeSystemPromptForCountTokensWithPolicy(payload, false, keepTopLevel)},
+				{name: "messages", out: checkSystemInstructionsWithSigningModeAt(t.Context(), payload, false, false, helps.DefaultClaudeVersion(nil), "cli", "", time.Time{}, false, "", "", keepTopLevel)},
+				{name: "count tokens", out: relocateClaudeSystemPromptForCountTokensWithPolicy(t.Context(), payload, false, keepTopLevel)},
 			} {
 				t.Run(test.name, func(t *testing.T) {
 					if got := gjson.GetBytes(test.out, "messages.1").Raw; got != gjson.GetBytes(payload, "messages.1").Raw {

@@ -7,10 +7,11 @@ import (
 
 // ClaudeMessageAccumulator groups consecutive Claude messages by role.
 type ClaudeMessageAccumulator struct {
-	messages     [][]byte
-	role         string
-	content      [][]byte
-	toolUseParts [][]byte
+	messages      [][]byte
+	role          string
+	content       [][]byte
+	toolUseParts  [][]byte
+	pendingSystem [][][]byte
 }
 
 // NewClaudeMessageAccumulator creates an accumulator sized for the expected messages.
@@ -64,10 +65,35 @@ func (a *ClaudeMessageAccumulator) Flush() {
 		message, _ = sjson.SetBytes(message, "role", a.role)
 		message, _ = sjson.SetRawBytes(message, "content", JoinRawArray(parts))
 		a.messages = append(a.messages, message)
+		if a.role == "user" {
+			for _, blocks := range a.pendingSystem {
+				turn, _ := sjson.SetRawBytes([]byte(`{"role":"system"}`), "content", JoinRawArray(blocks))
+				a.messages = append(a.messages, turn)
+			}
+			a.pendingSystem = nil
+		}
 	}
 	a.role = ""
 	a.content = nil
 	a.toolUseParts = nil
+}
+
+// QueueSystemTurn emits an instruction after the current or next user turn.
+// Waiting for the entire turn keeps parallel tool results together.
+func (a *ClaudeMessageAccumulator) QueueSystemTurn(blocks [][]byte) {
+	if len(blocks) > 0 {
+		a.pendingSystem = append(a.pendingSystem, append([][]byte(nil), blocks...))
+	}
+}
+
+// UnemittedSystemBlocks returns trailing instructions with no user turn
+// after Messages has flushed the conversation.
+func (a *ClaudeMessageAccumulator) UnemittedSystemBlocks() [][]byte {
+	var out [][]byte
+	for _, blocks := range a.pendingSystem {
+		out = append(out, blocks...)
+	}
+	return out
 }
 
 // Messages flushes the final turn and returns all accumulated messages.
