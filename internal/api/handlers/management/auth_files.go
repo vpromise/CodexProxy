@@ -307,6 +307,11 @@ func (h *Handler) listAuthFilesFromDisk(c *gin.Context) {
 				if requestRetry, okRetry := authFileRequestRetryFromJSON(data); okRetry {
 					fileData["request_retry"] = requestRetry
 				}
+				var metadata map[string]any
+				if json.Unmarshal(data, &metadata) == nil {
+					coreauth.NormalizeCredentialMetadata(metadata)
+					redactAuthFileEntry(fileData, &coreauth.Auth{FileName: name, Metadata: metadata})
+				}
 			}
 
 			files = append(files, fileData)
@@ -377,7 +382,7 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth) gin.H {
 		if accountType != "" {
 			entry["account_type"] = accountType
 		}
-		if account != "" {
+		if account != "" && !auth.IsFileAPIKey() {
 			entry["account"] = account
 		}
 	}
@@ -453,7 +458,19 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth) gin.H {
 	if requestRetry, ok := auth.RequestRetryOverride(); ok {
 		entry["request_retry"] = requestRetry
 	}
+	redactAuthFileEntry(entry, auth)
 	return entry
+}
+
+func redactAuthFileEntry(entry gin.H, auth *coreauth.Auth) {
+	if !auth.IsFileAPIKey() {
+		return
+	}
+	for _, field := range []string{"id", "auth_index", "name", "label", "status_message", "email", "project_id", "path", "note"} {
+		if text, ok := entry[field].(string); ok {
+			entry[field] = auth.RedactFileKey(text)
+		}
+	}
 }
 
 func authFileRequestRetryFromJSON(data []byte) (int, bool) {

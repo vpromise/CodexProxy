@@ -1777,8 +1777,8 @@ func claudeCreds(a *cliproxyauth.Auth) (apiKey, baseURL string) {
 	if a == nil {
 		return "", ""
 	}
+	apiKey = a.StaticAPIKey()
 	if a.Attributes != nil {
-		apiKey = a.Attributes["api_key"]
 		baseURL = a.Attributes["base_url"]
 	}
 	if apiKey == "" {

@@ -318,6 +318,9 @@ func (s *Service) resolveConfigClaudeKey(auth *coreauth.Auth) *config.ClaudeKey 
 }
 
 func resolveConfigClaudeKeyForConfig(cfg *config.Config, auth *coreauth.Auth) *config.ClaudeKey {
+	if auth.IsFileAPIKey() {
+		return nil
+	}
 	if auth == nil || cfg == nil {
 		return nil
 	}
@@ -370,6 +373,9 @@ func (s *Service) resolveConfigCodexKey(auth *coreauth.Auth) *config.CodexKey {
 }
 
 func resolveConfigCodexStyleKey(auth *coreauth.Auth, entries []config.CodexKey, validateIndexCredentials bool) *config.CodexKey {
+	if auth.IsFileAPIKey() {
+		return nil
+	}
 	if auth == nil {
 		return nil
 	}

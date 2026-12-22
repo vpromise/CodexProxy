@@ -224,6 +224,11 @@ func tokenValueForAuth(auth *coreauth.Auth) string {
 	if auth == nil {
 		return ""
 	}
+	if auth.AuthKind() == coreauth.AuthKindAPIKey {
+		if key := auth.StaticAPIKey(); key != "" {
+			return key
+		}
+	}
 	if v := tokenValueFromMetadata(auth.Metadata); v != "" {
 		return v
 	}
@@ -386,6 +391,9 @@ func resolveAPIKeyConfig[T apiKeyConfigEntry](entries []T, auth *coreauth.Auth) 
 }
 
 func proxyURLFromAPIKeyConfig(cfg *config.Config, auth *coreauth.Auth) string {
+	if auth.IsFileAPIKey() {
+		return ""
+	}
 	if cfg == nil || auth == nil {
 		return ""
 	}

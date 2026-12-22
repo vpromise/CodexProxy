@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 )
 
 type skipPersistContextKey struct{}
@@ -13,13 +14,17 @@ type refreshPersistenceSource struct {
 	path              string
 	credential        [sha256.Size]byte
 	pendingCredential [sha256.Size]byte
+	fileDeclaredKey   bool
 }
 
 func withRefreshPersistence(ctx context.Context, current *Auth, pending *localCodexRefreshSave) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	source := refreshPersistenceSource{path: localCodexAuthPath(current)}
+	source := refreshPersistenceSource{path: localCodexAuthPath(current),
+		// A plugin may explicitly use OAuth for a file originally marked as a key.
+		fileDeclaredKey: normalizeAuthKind(authMetadataString(current, AttributeAuthKind)) == AuthKindAPIKey,
+	}
 	if source.path != "" {
 		source.credential = codexFileCredentialDigest(current)
 		if pending.matches(current) {
@@ -49,6 +54,25 @@ func IsLocalCodexRefresh(ctx context.Context, auth *Auth) bool {
 	return ok && source.path != "" && source.path == localCodexAuthPath(auth)
 }
 
+// MatchesRefreshFileKind rejects an external switch to API key before the
+// file watcher has published the new registration.
+func MatchesRefreshFileKind(ctx context.Context, raw []byte) bool {
+	if ctx == nil {
+		return false
+	}
+	source, ok := ctx.Value(refreshPersistenceContextKey{}).(refreshPersistenceSource)
+	if !ok {
+		return false
+	}
+	var disk struct {
+		Kind string `json:"auth_kind"`
+	}
+	if json.Unmarshal(raw, &disk) != nil {
+		return false
+	}
+	return source.fileDeclaredKey || normalizeAuthKind(disk.Kind) != AuthKindAPIKey
+}
+
 // MatchesLocalCodexRefreshSource checks that the observed file still holds the
 // credential used for refresh or the previously recorded unpersisted version.
 func MatchesLocalCodexRefreshSource(ctx context.Context, raw []byte) bool {
@@ -57,7 +81,7 @@ func MatchesLocalCodexRefreshSource(ctx context.Context, raw []byte) bool {
 	}
 	source, ok := ctx.Value(refreshPersistenceContextKey{}).(refreshPersistenceSource)
 	previous := parseLocalCodexJSON(raw)
-	if !ok || source.path == "" || previous == nil {
+	if !ok || source.path == "" || previous == nil || previous.AuthKind() == AuthKindAPIKey {
 		return false
 	}
 	digest := codexFileCredentialDigest(previous)

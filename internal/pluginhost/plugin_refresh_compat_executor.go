@@ -113,6 +113,9 @@ func (e *pluginRefreshCompatExecutor) PrepareRequest(req *http.Request, auth *co
 }
 
 func (e *pluginRefreshCompatExecutor) Refresh(ctx context.Context, auth *coreauth.Auth) (*coreauth.Auth, error) {
+	if auth.AuthKind() == coreauth.AuthKindAPIKey {
+		return auth, nil
+	}
 	if e == nil {
 		return nil, fmt.Errorf("plugin refresh compat executor is unavailable")
 	}

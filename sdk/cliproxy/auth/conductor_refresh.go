@@ -144,7 +144,7 @@ func (m *Manager) queueRefreshUnschedule(authID string) {
 }
 
 func (m *Manager) shouldRefresh(a *Auth, now time.Time) bool {
-	if a == nil || a.Disabled || a.Status == StatusDisabled {
+	if a == nil || a.Disabled || a.Status == StatusDisabled || a.AuthKind() == AuthKindAPIKey {
 		return false
 	}
 	if a.RequiresSignIn() || hasUnauthorizedAuthFailure(a) {
@@ -354,7 +354,7 @@ func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
 func (m *Manager) markRefreshPending(id string, now time.Time) bool {
 	m.mu.Lock()
 	auth, ok := m.auths[id]
-	if !ok || auth == nil || auth.Disabled || auth.Status == StatusDisabled || auth.RequiresSignIn() {
+	if !ok || auth == nil || auth.Disabled || auth.Status == StatusDisabled || auth.RequiresSignIn() || auth.AuthKind() == AuthKindAPIKey {
 		m.mu.Unlock()
 		return false
 	}
@@ -442,6 +442,9 @@ func (m *Manager) RefreshHomeSelectionAfterUnauthorized(ctx context.Context, sel
 		return nil, false, nil
 	}
 	current := selection.CloneAuth()
+	if current.AuthKind() == AuthKindAPIKey || failedAuth.AuthKind() == AuthKindAPIKey {
+		return current, false, nil
+	}
 	if failedAuth == nil {
 		failedAuth = current
 	}
@@ -481,12 +484,12 @@ func (m *Manager) tryRefreshAfterUnauthorized(ctx context.Context, auth *Auth, e
 	if isRequestScopedError(execErr) {
 		return auth, false
 	}
-	if !isUnauthorizedError(execErr) || !authHasRefreshCredential(auth) {
+	if !isUnauthorizedError(execErr) || auth.AuthKind() == AuthKindAPIKey || !authHasRefreshCredential(auth) {
 		return auth, false
 	}
 	log.Debugf("unauthorized response for %s (%s), refreshing credentials before fallback", auth.Provider, auth.ID)
 	refreshed, errRefresh := m.refreshAuthForRequest(ctx, auth.ID, authAccessToken(auth), auth.RegistrationEpoch)
-	if errRefresh != nil || refreshed == nil || refreshed.Disabled || refreshed.Status == StatusDisabled {
+	if errRefresh != nil || refreshed == nil || refreshed.Disabled || refreshed.Status == StatusDisabled || refreshed.AuthKind() == AuthKindAPIKey {
 		log.Debugf("credential refresh before fallback failed for %s (%s): %v", auth.Provider, auth.ID, errRefresh)
 		return auth, false
 	}
@@ -549,6 +552,10 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 
 	if len(expectedEpoch) > 0 && expectedEpoch[0] != 0 && auth.RegistrationEpoch != expectedEpoch[0] {
 		return nil, errors.New("credential registration changed before refresh")
+	}
+
+	if auth.AuthKind() == AuthKindAPIKey {
+		return nil, errors.New("API key credentials do not support OAuth refresh")
 	}
 
 	// Another request may already have refreshed this credential.

@@ -109,7 +109,12 @@ func TestManagerClaudeExpiredRefreshRequiresExactTypedClaudeOAuthFailure(t *test
 			manager := NewManager(nil, nil, nil)
 			manager.RegisterExecutor(&claudeExpiryExecutor{
 				schedulerProviderTestExecutor: schedulerProviderTestExecutor{provider: tc.provider},
-				refresh:                       func(*Auth) error { return tc.refreshErr },
+				refresh: func(*Auth) error {
+					if tc.kind == AuthKindAPIKey {
+						t.Fatal("API key reached the OAuth refresh executor")
+					}
+					return tc.refreshErr
+				},
 			})
 			fixture := claudeExpiryFixture(t.Name(), time.Now().Add(-time.Hour))
 			fixture.Provider = tc.provider
@@ -119,8 +124,11 @@ func TestManagerClaudeExpiredRefreshRequiresExactTypedClaudeOAuthFailure(t *test
 			}
 			manager.refreshAuth(t.Context(), fixture.ID)
 			current, _ := manager.GetByID(fixture.ID)
-			if current.RequiresSignIn() || current.NextRefreshAfter.IsZero() {
+			if current.RequiresSignIn() {
 				t.Fatal("refresh classified as terminal outside the exact native Claude OAuth case")
+			}
+			if current.NextRefreshAfter.IsZero() != (tc.kind == AuthKindAPIKey) {
+				t.Fatal("expected retry only for non-terminal OAuth failures")
 			}
 		})
 	}

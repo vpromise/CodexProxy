@@ -105,3 +105,38 @@ func TestFileTokenStoreCodexRefreshDoesNotOverwriteUnobservedRelogin(t *testing.
 		t.Fatalf("relogin file was overwritten: %v", errRead)
 	}
 }
+
+func TestFileAuthKindSwitchBeforeWatcher(t *testing.T) {
+	for _, provider := range []string{"codex", "claude"} {
+		t.Run(provider, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "account.json")
+			raw := []byte(`{"type":"` + provider + `","auth_kind":"oauth","access_token":"a","refresh_token":"r"}`)
+			if err := os.WriteFile(path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := NewFileTokenStore()
+			s.SetBaseDir(dir)
+			m := cliproxyauth.NewManager(s, nil, nil)
+			if err := m.Load(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			base, ok := m.GetByID("account.json")
+			if !ok {
+				t.Fatal("missing credential")
+			}
+			switched := bytes.Replace(raw, []byte("oauth"), []byte("apikey"), 1)
+			if err := os.WriteFile(path, switched, 0600); err != nil {
+				t.Fatal(err)
+			}
+			late := base.Clone()
+			late.Metadata["access_token"] = "late"
+			if _, err := m.UpdateRefreshedAuth(t.Context(), base, late); !errors.Is(err, fileperm.ErrCredentialFileChanged) {
+				t.Errorf("expected source change, got %v", err)
+			}
+			if b, err := os.ReadFile(path); err != nil || !bytes.Equal(b, switched) {
+				t.Error("file switch overwritten")
+			}
+		})
+	}
+}

@@ -55,6 +55,9 @@ var currentHomeRefreshClient = func() homeRefreshClient {
 // It returns (updatedAuth, true, nil) when home refresh succeeds; (nil, true, err) when home is
 // enabled but refresh fails; and (nil, false, nil) when home is disabled.
 func RefreshAuthViaHome(ctx context.Context, cfg *config.Config, auth *cliproxyauth.Auth) (*cliproxyauth.Auth, bool, error) {
+	if auth.AuthKind() == cliproxyauth.AuthKindAPIKey {
+		return auth, true, nil
+	}
 	if cfg == nil || !cfg.Home.Enabled {
 		return nil, false, nil
 	}

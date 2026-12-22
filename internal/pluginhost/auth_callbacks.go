@@ -203,6 +203,8 @@ func (h *Host) listAuthFilesFromDisk() ([]pluginapi.HostAuthFileEntry, error) {
 				if websockets, okWebsockets := parseWebsocketsValue(metadata["websockets"]); okWebsockets {
 					fileEntry.Websockets = websockets
 				}
+				coreauth.NormalizeCredentialMetadata(metadata)
+				redactHostFileEntry(&fileEntry, &coreauth.Auth{FileName: name, Metadata: metadata})
 			}
 		}
 		files = append(files, fileEntry)
@@ -294,14 +296,41 @@ func (h *Host) saveAuthFile(ctx context.Context, name string, data []byte) (stri
 	if errBuild != nil {
 		return "", errBuild
 	}
+	// Resolve plugin-owned records before publishing the just-saved file to
+	// the manager. The watcher must not be needed to correct a temporary OAuth kind.
+	records := []*coreauth.Auth{auth}
+	if h.HasAuthProvider(auth.Provider) {
+		parsed, handled, errParse := h.ParseAuths(ctx, pluginapi.AuthParseRequest{Provider: auth.Provider, Path: dst, FileName: auth.FileName, RawJSON: data})
+		if errParse != nil {
+			return "", errParse
+		}
+		if handled {
+			records = parsed
+			for i, record := range records {
+				if len(records) > 1 {
+					coreauth.MarkPluginVirtualAuth(record, dst, i)
+				}
+				if disabled, _ := auth.Metadata["disabled"].(bool); disabled {
+					record.Disabled = true
+					record.Status = coreauth.StatusDisabled
+				}
+				if errWeight := coreauth.ApplyAuthWeightMetadata(record, auth.Metadata); errWeight != nil {
+					return "", errWeight
+				}
+				coreauth.ApplyCustomHeadersFromMetadata(record)
+			}
+		}
+	}
 	if errEnsure := fileperm.EnsurePrivateParent(dst); errEnsure != nil {
 		return "", fmt.Errorf("failed to secure auth directory: %w", errEnsure)
 	}
 	if errWrite := fileperm.WritePrivateFile(dst, data); errWrite != nil {
 		return "", fmt.Errorf("failed to write auth file: %w", errWrite)
 	}
-	if errUpsert := h.upsertAuthRecord(ctx, auth); errUpsert != nil {
-		return "", errUpsert
+	for _, record := range records {
+		if errUpsert := h.upsertAuthRecord(coreauth.WithSkipPersist(ctx), record); errUpsert != nil {
+			return "", errUpsert
+		}
 	}
 	return dst, nil
 }
@@ -359,6 +388,7 @@ func (h *Host) buildAuthFromFileData(path string, data []byte) (*coreauth.Auth, 
 	if errWeight := coreauth.ValidateAuthWeight(auth); errWeight != nil {
 		return nil, fmt.Errorf("invalid auth weight: %w", errWeight)
 	}
+	coreauth.ApplyFileAuthKind(auth, metadata)
 	coreauth.ApplyCustomHeadersFromMetadata(auth)
 	return auth, nil
 }
@@ -432,7 +462,9 @@ func (h *Host) buildHostAuthFileEntry(auth *coreauth.Auth) *pluginapi.HostAuthFi
 	}
 	if accountType, account := auth.AccountInfo(); accountType != "" || account != "" {
 		entry.AccountType = accountType
-		entry.Account = account
+		if !auth.IsFileAPIKey() {
+			entry.Account = account
+		}
 	}
 	if !auth.CreatedAt.IsZero() {
 		entry.CreatedAt = auth.CreatedAt
@@ -481,7 +513,17 @@ func (h *Host) buildHostAuthFileEntry(auth *coreauth.Auth) *pluginapi.HostAuthFi
 	if websockets, ok := authWebsocketsValue(auth); ok {
 		entry.Websockets = websockets
 	}
+	redactHostFileEntry(entry, auth)
 	return entry
+}
+
+func redactHostFileEntry(entry *pluginapi.HostAuthFileEntry, auth *coreauth.Auth) {
+	if !auth.IsFileAPIKey() {
+		return
+	}
+	for _, field := range []*string{&entry.ID, &entry.AuthIndex, &entry.Name, &entry.Label, &entry.StatusMessage, &entry.Email, &entry.ProjectID, &entry.Path, &entry.Note} {
+		*field = auth.RedactFileKey(*field)
+	}
 }
 
 func (h *Host) resolvedAuthDir() string {

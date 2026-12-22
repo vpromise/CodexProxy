@@ -228,7 +228,8 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 		pLock.mu.Unlock()
 		return nil, fmt.Errorf("update auth %s: stale registration epoch", auth.ID)
 	}
-	if (mode == updateModeRefresh || mode == updateModePrepare) && !sameCredentialSnapshot(base, existing) {
+	if (mode == updateModeRefresh || mode == updateModePrepare) && !sameCredentialSnapshot(base, existing) ||
+		mode == updateModeRefresh && existing.AuthKind() == AuthKindAPIKey {
 		current := existing.Clone()
 		m.mu.Unlock()
 		pLock.mu.Unlock()

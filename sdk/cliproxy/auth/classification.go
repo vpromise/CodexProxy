@@ -1,6 +1,10 @@
 package auth
 
-import "strings"
+import (
+	"strings"
+
+	claudeauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth/claude"
+)
 
 const (
 	AuthKindAPIKey = "apikey"
@@ -150,4 +154,85 @@ func authMetadataString(auth *Auth, key string) string {
 	default:
 		return ""
 	}
+}
+
+// ApplyFileAuthKind preserves the file declaration for round trips. A plugin's
+// explicit attribute takes precedence, including provider-specific kinds.
+// An empty result leaves the loader's legacy default in place.
+func ApplyFileAuthKind(a *Auth, file map[string]any) string {
+	if a == nil {
+		return ""
+	}
+	raw, _ := file[AttributeAuthKind].(string)
+	if strings.TrimSpace(raw) != "" && authMetadataString(a, AttributeAuthKind) == "" {
+		if a.Metadata == nil {
+			a.Metadata = make(map[string]any)
+		}
+		a.Metadata[AttributeAuthKind] = raw
+	}
+	kind := authAttribute(a, AttributeAuthKind)
+	if kind == "" {
+		kind = authMetadataString(a, AttributeAuthKind)
+	}
+	if normalized := normalizeAuthKind(kind); normalized != "" {
+		kind = normalized
+	}
+	if kind == "" && authAttribute(a, AttributeAPIKey) != "" {
+		kind = AuthKindAPIKey
+	}
+	if kind != "" {
+		if a.Attributes == nil {
+			a.Attributes = make(map[string]string)
+		}
+		a.Attributes[AttributeAuthKind] = kind
+	}
+	return kind
+}
+
+// IsFileAPIKey reports whether a static key comes from a credential file,
+// including a plugin's virtual record backed by a physical file.
+func (a *Auth) IsFileAPIKey() bool {
+	if a == nil || a.AuthSourceKind() == AuthSourceConfig {
+		return false
+	}
+	file := a.AuthSourceKind() == AuthSourceFile || authAttribute(a, AttributeSourceBackend) == AuthSourceFile ||
+		authAttribute(a, AttributePath) != "" || strings.TrimSpace(a.FileName) != ""
+	return file && a.AuthKind() == AuthKindAPIKey
+}
+
+// StaticAPIKey reads an explicit file key without copying secrets into
+// runtime attributes or treating an undeclared metadata field as a key.
+func (a *Auth) StaticAPIKey() string {
+	if key := authAttribute(a, AttributeAPIKey); key != "" {
+		return key
+	}
+	if a == nil {
+		return ""
+	}
+	// Claude preparation can update shared metadata during request setup.
+	// Only explicit kinds need a lookup here, never inferred OAuth state.
+	kind := normalizeAuthKind(authAttribute(a, AttributeAuthKind))
+	if kind == "" {
+		kind = normalizeAuthKind(claudeauth.ReadMetadataString(&a.Metadata, AttributeAuthKind))
+	}
+	if kind == AuthKindAPIKey {
+		return strings.TrimSpace(claudeauth.ReadMetadataString(&a.Metadata, AttributeAPIKey))
+	}
+	return ""
+}
+
+// RedactFileKey removes credential values echoed in display fields. Callers
+// retain the original fields for file operations and credential selection.
+func (a *Auth) RedactFileKey(value string) string {
+	if value == "" || !a.IsFileAPIKey() {
+		return value
+	}
+	for _, key := range []string{AttributeAPIKey, "access_token", "refresh_token", "id_token", "token"} {
+		for _, secret := range []string{authAttribute(a, key), authMetadataString(a, key)} {
+			if secret != "" {
+				value = strings.ReplaceAll(value, secret, "[REDACTED]")
+			}
+		}
+	}
+	return value
 }

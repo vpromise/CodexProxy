@@ -731,7 +731,7 @@ func (m *Manager) applyAPIKeyModelAliasWithRouting(routing *apiKeyModelRoutingSn
 		return requestedModel
 	}
 
-	if auth.AuthKind() != AuthKindAPIKey {
+	if auth.AuthKind() != AuthKindAPIKey || auth.IsFileAPIKey() {
 		return requestedModel
 	}
 

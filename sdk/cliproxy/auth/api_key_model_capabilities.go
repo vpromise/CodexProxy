@@ -28,7 +28,7 @@ type apiKeyModelRoutingSnapshot struct {
 
 func isConfiguredModelRoutingAuth(auth *Auth) bool {
 	if auth != nil && auth.AuthKind() == AuthKindAPIKey {
-		return true
+		return !auth.IsFileAPIKey()
 	}
 	if auth == nil || auth.AuthSourceKind() != AuthSourceConfig || auth.Attributes == nil {
 		return false

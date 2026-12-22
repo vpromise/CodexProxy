@@ -130,7 +130,11 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 					return nil, fmt.Errorf("invalid plugin auth weight in %s: %w", filepath.Base(fullPath), errWeight)
 				}
 				coreauth.SetOAuthModelAliasesAttribute(auth, perAccountModelAliases)
-				ApplyAuthExcludedModelsMeta(auth, cfg, perAccountExcluded, "oauth")
+				kind := coreauth.ApplyFileAuthKind(auth, metadata)
+				if kind == "" {
+					kind = coreauth.AuthKindOAuth
+				}
+				ApplyAuthExcludedModelsMeta(auth, cfg, perAccountExcluded, kind)
 				coreauth.ApplyCustomHeadersFromMetadata(auth)
 				applyFingerprintProfileAttribute(auth, metadata)
 			}
@@ -221,7 +225,11 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 	}
 	coreauth.ApplyCustomHeadersFromMetadata(a)
 	coreauth.SetOAuthModelAliasesAttribute(a, perAccountModelAliases)
-	ApplyAuthExcludedModelsMeta(a, cfg, perAccountExcluded, "oauth")
+	kind := coreauth.ApplyFileAuthKind(a, metadata)
+	if kind == "" {
+		kind = coreauth.AuthKindOAuth
+	}
+	ApplyAuthExcludedModelsMeta(a, cfg, perAccountExcluded, kind)
 	applyFingerprintProfileAttribute(a, metadata)
 	// For codex auth files, extract plan_type from metadata or JWT id_token.
 	if provider == "codex" {

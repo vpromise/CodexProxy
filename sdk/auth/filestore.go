@@ -110,6 +110,24 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 		}
 	}
 
+	// Native Codex verifies the version inside saveLocalCodexRefresh. Other
+	// file credentials must also reject a kind change before persisting OAuth.
+	refreshFile := cliproxyauth.IsRefreshPersistence(ctx) && auth.Attributes[cliproxyauth.AttributeSourceBackend] == cliproxyauth.AuthSourceFile
+	var observed os.FileInfo
+	if refreshFile && !localCodexRefresh {
+		observed, err = os.Stat(path)
+		if err != nil {
+			return "", err
+		}
+		raw, errRead := os.ReadFile(path)
+		if errRead != nil {
+			return "", errRead
+		}
+		if !cliproxyauth.MatchesRefreshFileKind(ctx, raw) {
+			return "", fileperm.ErrCredentialFileChanged
+		}
+	}
+
 	// metadataSetter is a private interface for TokenStorage implementations that support metadata injection.
 	type metadataSetter interface {
 		SetMetadata(map[string]any)
@@ -120,8 +138,16 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 	var unchangedCodexFile bool
 	switch {
 	case auth.UsesClaudeCredentialFile():
-		requireExisting := cliproxyauth.IsRefreshPersistence(ctx) && auth.Attributes[cliproxyauth.AttributeSourceBackend] == cliproxyauth.AuthSourceFile
-		replaced, errSave = auth.SaveClaudeCredentialFile(path, requireExisting)
+		if observed != nil && auth.Storage == nil {
+			auth.Metadata["disabled"] = auth.Disabled
+			raw, errMarshal := json.Marshal(auth.Metadata)
+			if errMarshal != nil {
+				return "", errMarshal
+			}
+			replaced, errSave = fileperm.WritePrivateFileAtomicIfCurrent(path, raw, observed)
+		} else {
+			replaced, errSave = auth.SaveClaudeCredentialFile(path, refreshFile)
+		}
 	case auth.Storage != nil:
 		if auth.Metadata == nil {
 			auth.Metadata = make(map[string]any)
@@ -174,6 +200,10 @@ func (s *FileTokenStore) Save(ctx context.Context, auth *cliproxyauth.Auth) (str
 		}
 		if errRead == nil && jsonEqual(existing, raw) {
 			unchangedCodexFile = codexRefresh
+			break
+		}
+		if observed != nil {
+			replaced, errSave = fileperm.WritePrivateFileAtomicIfCurrent(path, raw, observed)
 			break
 		}
 		if codexRefresh {
@@ -366,6 +396,7 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 				if errWeight := cliproxyauth.ApplyAuthWeightMetadata(auth, metadata); errWeight != nil {
 					return nil, errWeight
 				}
+				cliproxyauth.ApplyFileAuthKind(auth, metadata)
 				cliproxyauth.ApplyCustomHeadersFromMetadata(auth)
 			}
 			return auths, nil
@@ -411,6 +442,7 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 	if email, ok := metadata["email"].(string); ok && email != "" {
 		auth.Attributes["email"] = email
 	}
+	cliproxyauth.ApplyFileAuthKind(auth, metadata)
 	cliproxyauth.ApplyCustomHeadersFromMetadata(auth)
 	return []*cliproxyauth.Auth{auth}, nil
 }

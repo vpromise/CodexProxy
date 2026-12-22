@@ -354,6 +354,9 @@ func (e *ClaudeExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (
 	if err := cliproxyauth.ValidateConsoleCredential(ctx, e.cfg, auth); err != nil {
 		return nil, err
 	}
+	if auth.AuthKind() == cliproxyauth.AuthKindAPIKey {
+		return auth, nil
+	}
 	log.Debugf("claude executor: refresh called")
 	if refreshed, handled, err := helps.RefreshAuthViaHome(ctx, e.cfg, auth); handled {
 		return refreshed, err

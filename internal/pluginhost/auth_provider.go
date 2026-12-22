@@ -228,6 +228,8 @@ func (h *Host) callParseAuths(ctx context.Context, record capabilityRecord, req 
 	if !resp.Handled {
 		return nil, false, nil
 	}
+	var fileMeta map[string]any
+	_ = json.Unmarshal(req.RawJSON, &fileMeta)
 	datas := pluginAuthParseResponseAuths(resp)
 	auths = make([]*coreauth.Auth, 0, len(datas))
 	for _, data := range datas {
@@ -244,6 +246,7 @@ func (h *Host) callParseAuths(ctx context.Context, record capabilityRecord, req 
 		if parsed == nil {
 			return nil, true, fmt.Errorf("auth provider %s returned invalid auth data", record.id)
 		}
+		coreauth.ApplyFileAuthKind(parsed, fileMeta)
 		auths = append(auths, parsed)
 	}
 	return auths, true, nil
@@ -330,6 +333,9 @@ func (h *Host) callPollLogin(ctx context.Context, record capabilityRecord, provi
 }
 
 func (h *Host) RefreshAuth(ctx context.Context, auth *coreauth.Auth) (refreshed *coreauth.Auth, handled bool, err error) {
+	if auth.AuthKind() == coreauth.AuthKindAPIKey {
+		return auth, true, nil
+	}
 	if h == nil || auth == nil {
 		return nil, false, nil
 	}
@@ -586,6 +592,13 @@ func pluginAuthDataToCoreAuth(data pluginapi.AuthData, path, fileName string, au
 		CreatedAt:        now,
 		UpdatedAt:        now,
 		NextRefreshAfter: data.NextRefreshAfter,
+	}
+	if path != "" || fileName != "" {
+		var fileMeta map[string]any
+		if len(data.StorageJSON) > 0 {
+			_ = json.Unmarshal(data.StorageJSON, &fileMeta)
+		}
+		coreauth.ApplyFileAuthKind(auth, fileMeta)
 	}
 	return auth
 }

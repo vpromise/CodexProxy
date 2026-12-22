@@ -16,6 +16,9 @@ func (e *CodexExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (*
 	if err := cliproxyauth.ValidateConsoleCredential(ctx, e.cfg, auth); err != nil {
 		return nil, err
 	}
+	if auth.AuthKind() == cliproxyauth.AuthKindAPIKey {
+		return auth, nil
+	}
 	log.Debugf("codex executor: refresh called")
 	if refreshed, handled, err := helps.RefreshAuthViaHome(ctx, e.cfg, auth); handled {
 		return refreshed, err
@@ -61,8 +64,8 @@ func codexCreds(a *cliproxyauth.Auth) (apiKey, baseURL string) {
 	if a == nil {
 		return "", ""
 	}
+	apiKey = a.StaticAPIKey()
 	if a.Attributes != nil {
-		apiKey = a.Attributes["api_key"]
 		baseURL = a.Attributes["base_url"]
 	}
 	if apiKey == "" && a.Metadata != nil {
@@ -74,6 +77,9 @@ func codexCreds(a *cliproxyauth.Auth) (apiKey, baseURL string) {
 }
 
 func (e *CodexExecutor) resolveCodexConfig(auth *cliproxyauth.Auth) *config.CodexKey {
+	if auth.IsFileAPIKey() {
+		return nil
+	}
 	if auth == nil || e.cfg == nil {
 		return nil
 	}

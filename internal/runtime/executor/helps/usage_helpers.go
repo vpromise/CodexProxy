@@ -430,6 +430,11 @@ func APIKeyFromContext(ctx context.Context) string {
 }
 
 func resolveUsageSource(auth *cliproxyauth.Auth, ctxAPIKey string) string {
+	// The auth index identifies the record. File names, labels and even email
+	// fields can contain the key, so use a fixed source for file keys.
+	if auth.IsFileAPIKey() {
+		return "file:apikey"
+	}
 	if auth != nil {
 		if _, value := auth.AccountInfo(); value != "" {
 			return strings.TrimSpace(value)

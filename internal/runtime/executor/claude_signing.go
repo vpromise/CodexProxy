@@ -522,6 +522,9 @@ func isClaudeCCHExcludedKey(key []byte) bool {
 }
 
 func resolveClaudeKeyConfig(cfg *config.Config, auth *cliproxyauth.Auth) *config.ClaudeKey {
+	if auth.IsFileAPIKey() {
+		return nil
+	}
 	if cfg == nil || auth == nil {
 		return nil
 	}

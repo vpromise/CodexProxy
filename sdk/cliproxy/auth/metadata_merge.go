@@ -10,7 +10,7 @@ import (
 // that should not overwrite newly acquired OAuth credentials during metadata merge.
 func IsAuthTokenPayloadKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "access_token", "accesstoken", "refresh_token", "refreshtoken", "id_token", "idtoken", "session_id",
+	case "auth_kind", "api_key", "access_token", "accesstoken", "refresh_token", "refreshtoken", "id_token", "idtoken", "session_id",
 		"expired", "last_refresh", "expires_in", "timestamp",
 		"account_id", "account_uuid", "organization_uuid", "pool_account_id",
 		"token_type", "user_code", "verification_uri", "verification_uri_complete":
@@ -62,6 +62,9 @@ func MergePreparedAuth(base, current, updated *Auth) *Auth {
 // into the latest runtime auth current, preserving concurrent user modifications
 // and active cooldowns.
 func MergeRefreshedAuth(base, current, updated *Auth) *Auth {
+	if current != nil && current.AuthKind() == AuthKindAPIKey {
+		return current.Clone()
+	}
 	merged := mergeAuthContent(base, current, updated)
 	if merged == nil || current == nil || updated == nil {
 		return merged
@@ -370,7 +373,7 @@ func CredentialsChanged(existing, incoming *Auth) bool {
 	if existing == nil || incoming == nil {
 		return false
 	}
-	if existing.Provider != incoming.Provider {
+	if existing.Provider != incoming.Provider || (existing.AuthKind() == AuthKindAPIKey) != (incoming.AuthKind() == AuthKindAPIKey) {
 		return true
 	}
 	return authCredentialMaterial(existing) != authCredentialMaterial(incoming)

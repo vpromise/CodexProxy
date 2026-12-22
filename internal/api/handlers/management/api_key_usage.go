@@ -72,7 +72,7 @@ func (h *Handler) GetAPIKeyUsage(c *gin.Context) {
 	now := time.Now()
 	out := make(map[string]map[string]apiKeyUsageEntry)
 	for _, auth := range manager.List() {
-		if auth == nil {
+		if auth == nil || auth.IsFileAPIKey() {
 			continue
 		}
 		kind, apiKey := auth.AccountInfo()
