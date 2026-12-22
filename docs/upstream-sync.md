@@ -10,6 +10,14 @@ Maintain shared inference, protocol handling, local management and the CLI in th
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
 
+## 2026-12-23 local Claude signed routing
+
+[ca3281675](https://github.com/vpromise/CodexProxy/commit/ca3281675da0d4ef3a8eb60082f4f4873a6035eb) merges [676d9a0a1](https://github.com/vpromise/CodexProxy/commit/676d9a0a1877ae352a45aa19f8b579011ee2f3e1) into `82d4a9b96`. GitHub main was verified at the merge commit. No push workflow, check run or status was reported for that SHA. This local change leaves the CPA review boundary at v8.1.35 and the client profiles unchanged.
+
+- Opt in with `CLAUDE_THINKING_AFFINITY=true` to bind completed upstream thinking signatures to the issuing account within the caller and model scope. Report typed Claude quota windows and distinguish credential exhaustion from unavailable pools. Preserve the existing unauthorized and overload counts in mixed selection failures. Ordinary throttling does not qualify.
+- Tested tree `6f033b51c1837fb9768fbddd6aea74eb87458093` with Go 1.27.4 on macOS arm64, CGO enabled. The full suite passed 4,618 top-level tests across 74 packages with six environment-dependent skips. The two existing loopback exclusions (`TestClaudeStandardRoundTripperBindsLocalIP` and `TestClaudeStandardRoundTripperHTTPSProxyKeepsBindAndProxyTLS`) passed separately on Linux amd64. Race tests passed 1,616 top-level cases across the Claude handler, executor and authentication packages with one optional skip. The standalone server built successfully.
+- Synthetic HTTP and streaming fixtures covered split and incomplete signatures, removal, caller separation, scope and quota handling. No live provider quota was consumed.
+
 ## 2026-12-22 follow-up on Responses tool media
 
 This resolves the last discussion entry for [CPA d039fe22e](https://github.com/router-for-me/CLIProxyAPI/commit/d039fe22e29d808779a0fb946931b5ab82fd7897). All nine decisions from the [111-commit review](https://github.com/router-for-me/CLIProxyAPI/compare/e465cf4fd982a9cedbe16ed7312f46dc16d1c530...fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d) through [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d) have now been addressed within their selected scopes. The review table links each decision to its implementation. Other deferred or excluded work retains its recorded disposition.
