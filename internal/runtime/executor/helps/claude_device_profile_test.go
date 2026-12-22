@@ -251,7 +251,7 @@ func TestResolveClaudeDeviceProfileRequiredHomeSeparatesVSCodeAgentSDKFromCLI(t 
 	if errCLI != nil {
 		t.Fatalf("ResolveClaudeDeviceProfileRequired() CLI error = %v", errCLI)
 	}
-	vscodeUA := "claude-cli/2.1.321 (external, claude-vscode, agent-sdk/0.3.220)"
+	vscodeUA := "claude-cli/2.1.351 (external, claude-vscode, agent-sdk/0.3.220)"
 	vscodeProfile, errVSCode := ResolveClaudeDeviceProfileRequired(context.Background(), auth, "api-key", claudeDeviceHeaders(vscodeUA), nil)
 	if errVSCode != nil {
 		t.Fatalf("ResolveClaudeDeviceProfileRequired() VSCode error = %v", errVSCode)
@@ -333,7 +333,7 @@ func TestResolveClaudeDeviceProfilePreservesConfirmedClientAtBaselineVersion(t *
 	client := newFakeClaudeDeviceProfileKVClient()
 	useFakeClaudeDeviceProfileKVClient(t, client, false, nil)
 	auth := &cliproxyauth.Auth{ID: "auth-baseline-entrypoint"}
-	headers := claudeDeviceHeaders("claude-cli/2.1.321 (external, cli)")
+	headers := claudeDeviceHeaders("claude-cli/2.1.351 (external, cli)")
 	headers.Set("X-Stainless-Package-Version", "0.128.0")
 	headers.Set("X-Stainless-Runtime-Version", "v26.12.1")
 
@@ -341,7 +341,7 @@ func TestResolveClaudeDeviceProfilePreservesConfirmedClientAtBaselineVersion(t *
 	if errProfile != nil {
 		t.Fatalf("ResolveClaudeDeviceProfileRequired() error = %v", errProfile)
 	}
-	if profile.UserAgent != "claude-cli/2.1.321 (external, cli)" {
+	if profile.UserAgent != "claude-cli/2.1.351 (external, cli)" {
 		t.Fatalf("UserAgent = %q, want confirmed cli entrypoint preserved", profile.UserAgent)
 	}
 	if profile.PackageVersion != "0.128.0" || profile.RuntimeVersion != "v26.12.1" {
@@ -355,7 +355,7 @@ func TestResolveClaudeDeviceProfileSeparatesVSCodeAgentSDKFromCLI(t *testing.T) 
 	useFakeClaudeDeviceProfileKVClient(t, client, false, nil)
 	auth := &cliproxyauth.Auth{ID: "auth-subclient-isolation"}
 
-	cliHeaders := claudeDeviceHeaders("claude-cli/2.1.321 (external, cli)")
+	cliHeaders := claudeDeviceHeaders("claude-cli/2.1.351 (external, cli)")
 	cliHeaders.Set("X-Stainless-Package-Version", "0.128.0")
 	cliHeaders.Set("X-Stainless-Runtime-Version", "v26.12.1")
 	cliProfile, errCLI := ResolveClaudeDeviceProfileRequired(context.Background(), auth, "api-key", cliHeaders, nil)
@@ -363,7 +363,7 @@ func TestResolveClaudeDeviceProfileSeparatesVSCodeAgentSDKFromCLI(t *testing.T) 
 		t.Fatalf("ResolveClaudeDeviceProfileRequired() CLI error = %v", errCLI)
 	}
 
-	vscodeUA := "claude-cli/2.1.321 (external, claude-vscode, agent-sdk/0.3.220)"
+	vscodeUA := "claude-cli/2.1.351 (external, claude-vscode, agent-sdk/0.3.220)"
 	vscodeHeaders := claudeDeviceHeaders(vscodeUA)
 	vscodeHeaders.Set("X-Stainless-Package-Version", "0.128.0")
 	vscodeHeaders.Set("X-Stainless-Runtime-Version", "v26.12.1")
@@ -372,7 +372,7 @@ func TestResolveClaudeDeviceProfileSeparatesVSCodeAgentSDKFromCLI(t *testing.T) 
 		t.Fatalf("ResolveClaudeDeviceProfileRequired() VSCode error = %v", errVSCode)
 	}
 
-	if cliProfile.UserAgent != "claude-cli/2.1.321 (external, cli)" {
+	if cliProfile.UserAgent != "claude-cli/2.1.351 (external, cli)" {
 		t.Fatalf("CLI UserAgent = %q, want CLI profile", cliProfile.UserAgent)
 	}
 	if vscodeProfile.UserAgent != vscodeUA {
@@ -417,7 +417,7 @@ func TestClaudeNativeDeviceProfileKeepsCompleteSoftwareTuple(t *testing.T) {
 		want                                         bool
 	}{
 		{name: "legacy measured", ua: "claude-cli/2.1.280 (external, cli)", sdk: "0.112.1", runtime: "v26.3.0", wantSDK: "0.112.1", wantRuntime: "v26.3.0", want: true},
-		{name: "known version repairs mixed pair", ua: "claude-cli/2.1.321 (external, cli)", sdk: "0.112.1", runtime: "v26.3.0", wantSDK: "0.128.0", wantRuntime: "v26.12.1", want: true},
+		{name: "known version repairs mixed pair", ua: "claude-cli/2.1.351 (external, cli)", sdk: "0.112.1", runtime: "v26.3.0", wantSDK: "0.128.0", wantRuntime: "v26.12.1", want: true},
 		{name: "known version fills absent companions", ua: "claude-cli/2.1.280 (external, cli)", wantSDK: "0.112.1", wantRuntime: "v26.3.0", want: true},
 		{name: "synthetic newer tuple", ua: "claude-cli/2.1.322 (external, cli, workload/cron, agent-sdk/0.3.0)", sdk: "0.129.0", runtime: "v26.13.0", wantSDK: "0.129.0", wantRuntime: "v26.13.0", want: true},
 		{name: "newer missing runtime", ua: "claude-cli/2.1.322 (external, cli)", sdk: "0.129.0"},

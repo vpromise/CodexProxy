@@ -28,18 +28,18 @@ func TestClaudeExecutorSoftwareIdentityRemainsCoherent(t *testing.T) {
 				wantVersion, wantSDK, wantRuntime           string
 				wantEntrypoint                              string
 			}{
-				{name: "native legacy stabilized", mode: "auto", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", stabilize: true, wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "native never stabilized", mode: "never", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", stabilize: true, wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "native fallback billing", mode: "auto", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", omitBilling: true, wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "native current with legacy pair", mode: "auto", version: "2.1.321", sdk: "0.112.1", runtime: "v26.3.0", wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "unknown native incomplete tuple", mode: "auto", version: "2.1.322", sdk: "0.129.0", wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "synthetic newer native full tuple", mode: "auto", version: "2.1.322", sdk: "0.129.0", runtime: "v26.13.0", wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "reconstructed credential UA", mode: "always", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", customUA: "claude-cli/2.1.280 (external, cli)", stabilize: true, wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "configured known UA defaults", mode: "always", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", configuredUA: "claude-cli/2.1.280 (external, cli)", wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "reconstructed SDK entrypoint", mode: "always", version: "2.1.321", sdk: "0.128.0", runtime: "v26.12.1", customUA: "claude-cli/2.1.321 (external, sdk-cli)", wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1", wantEntrypoint: "sdk-cli"},
-				{name: "native explicit SDK entrypoint", mode: "auto", version: "2.1.321", sdk: "0.128.0", runtime: "v26.12.1", customUA: "claude-cli/2.1.321 (external, sdk-cli)", wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1", wantEntrypoint: "sdk-cli"},
-				{name: "native payload text override", mode: "never", version: "2.1.321", sdk: "0.128.0", runtime: "v26.12.1", rewriteMessage: true, wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
-				{name: "reconstructed current baseline", mode: "always", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", stabilize: true, wantVersion: "2.1.321", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "native legacy stabilized", mode: "auto", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", stabilize: true, wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "native never stabilized", mode: "never", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", stabilize: true, wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "native fallback billing", mode: "auto", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", omitBilling: true, wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "native current with legacy pair", mode: "auto", version: "2.1.321", sdk: "0.112.1", runtime: "v26.3.0", wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "unknown native incomplete tuple", mode: "auto", version: "2.1.322", sdk: "0.129.0", wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "synthetic newer native full tuple", mode: "auto", version: "2.1.352", sdk: "0.129.0", runtime: "v26.13.0", wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "reconstructed credential UA", mode: "always", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", customUA: "claude-cli/2.1.280 (external, cli)", stabilize: true, wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "configured known UA defaults", mode: "always", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", configuredUA: "claude-cli/2.1.280 (external, cli)", wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "reconstructed SDK entrypoint", mode: "always", version: "2.1.321", sdk: "0.128.0", runtime: "v26.12.1", customUA: "claude-cli/2.1.321 (external, sdk-cli)", wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1", wantEntrypoint: "sdk-cli"},
+				{name: "native explicit SDK entrypoint", mode: "auto", version: "2.1.321", sdk: "0.128.0", runtime: "v26.12.1", customUA: "claude-cli/2.1.321 (external, sdk-cli)", wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1", wantEntrypoint: "sdk-cli"},
+				{name: "native payload text override", mode: "never", version: "2.1.321", sdk: "0.128.0", runtime: "v26.12.1", rewriteMessage: true, wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
+				{name: "reconstructed current baseline", mode: "always", version: "2.1.280", sdk: "0.112.1", runtime: "v26.3.0", stabilize: true, wantVersion: "2.1.351", wantSDK: "0.128.0", wantRuntime: "v26.12.1"},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					payload := []byte(`{"model":"claude-opus-5","max_tokens":1024,"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=` + tc.version + `.abc; cc_entrypoint=cli; cch=00000;"},{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}],"messages":[{"role":"user","content":"say ok"}],"metadata":{"user_id":"` + strings.ReplaceAll(claudeNativeHelperUserID, `"`, `\"`) + `"}}`)
@@ -267,7 +267,7 @@ func TestClaudePinnedProfileScopeAndOverridePrecedence(t *testing.T) {
 			}
 			want := map[string]string{"User-Agent": "claude-cli/2.1.280 (external, sdk-cli, workload/cron)", "X-Stainless-Package-Version": "9.9.9", "X-Stainless-Runtime-Version": "v1.2.3", "X-Stainless-OS": "Linux", "X-Stainless-Arch": "x64", "X-Stainless-Runtime": "python", "X-Stainless-Lang": "python"}
 			if tc.pinned {
-				want = map[string]string{"User-Agent": "claude-cli/2.1.321 (external, sdk-cli, workload/cron)", "X-Stainless-Package-Version": "0.128.0", "X-Stainless-Runtime-Version": "v26.12.1", "X-Stainless-OS": "MacOS", "X-Stainless-Arch": "arm64", "X-Stainless-Runtime": "node", "X-Stainless-Lang": "js"}
+				want = map[string]string{"User-Agent": "claude-cli/2.1.351 (external, sdk-cli, workload/cron)", "X-Stainless-Package-Version": "0.128.0", "X-Stainless-Runtime-Version": "v26.12.1", "X-Stainless-OS": "MacOS", "X-Stainless-Arch": "arm64", "X-Stainless-Runtime": "node", "X-Stainless-Lang": "js"}
 			}
 			for key, value := range want {
 				if got := req.Header.Get(key); got != value {

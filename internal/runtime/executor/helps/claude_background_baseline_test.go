@@ -6,16 +6,16 @@ import (
 	"testing"
 )
 
-func TestClaudeDefaultSoftwareTuple2321(t *testing.T) {
+func TestClaudeDefaultSoftwareTuple2351(t *testing.T) {
 	for _, cfg := range []*config.Config{nil, {}} {
 		req := httptest.NewRequest("POST", "https://example.invalid/messages", nil)
 		ApplyClaudeDefaultDeviceProfileHeaders(req, cfg)
-		for key, want := range map[string]string{"User-Agent": "claude-cli/2.1.321 (external, cli)", "X-Stainless-Package-Version": "0.128.0", "X-Stainless-Runtime-Version": "v26.12.1", "X-Stainless-Os": "MacOS", "X-Stainless-Arch": "arm64"} {
+		for key, want := range map[string]string{"User-Agent": "claude-cli/2.1.351 (external, cli)", "X-Stainless-Package-Version": "0.128.0", "X-Stainless-Runtime-Version": "v26.12.1", "X-Stainless-Os": "MacOS", "X-Stainless-Arch": "arm64"} {
 			if got := req.Header.Get(key); got != want {
 				t.Errorf("%s = %q, want %q", key, got, want)
 			}
 		}
-		if got := DefaultClaudeVersion(cfg); got != "2.1.321" {
+		if got := DefaultClaudeVersion(cfg); got != "2.1.351" {
 			t.Errorf("billing version = %q", got)
 		}
 	}

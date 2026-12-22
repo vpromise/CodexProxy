@@ -214,16 +214,12 @@ type claudeCodeTLSFingerprintFixture struct {
 	KeyShareGroups      []uint16
 }
 
-func TestClaudeCodeTLSClientHelloSpecMatches321Capture(t *testing.T) {
+func TestClaudeCodeTLSClientHelloSpecMatches351Capture(t *testing.T) {
 	t.Parallel()
 
-	// Native Claude Code 2.1.321 capture from 2026-11-12, SHA256
-	// 5301d13bf1f836ce299204bfe3b9c3dccea87b461902b8292f98beecffcd1074.
-	// Twelve distinct native captures agree on these structural fields. JA3
-	// is recalculated from the raw bytes, including the registered 0xff01
-	// renegotiation_info extension and excluding vector length prefixes.
+	// Match the 2.1.351 inference wire fixture from CPA 04727dfc4.
 	fixture := claudeCodeTLSFingerprintFixture{
-		ClientHelloLength: 1499,
+		ClientHelloLength: 1505,
 		JA3:               "771,4865-4866-4867-49195-49199-49196-49200-52393-52392-49161-49171-49162-49172-156-157-47-53,0-23-65281-10-11-35-16-5-13-18-51-45-43,4588-29-23-24,0",
 		JA3MD5:            "1523504b38f0fae0d881d4b6554aac1b",
 		ALPN:              []string{"http/1.1"},
@@ -232,11 +228,11 @@ func TestClaudeCodeTLSClientHelloSpecMatches321Capture(t *testing.T) {
 		ExtensionTypes:    []uint16{0, 23, 65281, 10, 11, 35, 16, 5, 13, 18, 51, 45, 43},
 		ExtensionLengths: [][2]int{
 			{0, 22}, {23, 0}, {65281, 1}, {10, 10}, {11, 2}, {35, 0}, {16, 11},
-			{5, 5}, {13, 24}, {18, 0}, {51, 1258}, {45, 2}, {43, 5},
+			{5, 5}, {13, 30}, {18, 0}, {51, 1258}, {45, 2}, {43, 5},
 		},
 		SupportedGroups:     []uint16{4588, 29, 23, 24},
 		PointFormats:        []uint8{0},
-		SignatureAlgorithms: []uint16{1027, 2052, 1025, 1283, 2053, 1281, 2054, 1537, 2055, 1539, 513},
+		SignatureAlgorithms: []uint16{2309, 2310, 2308, 1027, 2052, 1025, 1283, 2053, 1281, 2054, 1537, 2055, 1539, 513},
 		SupportedVersions:   []uint16{772, 771},
 		KeyShareGroups:      []uint16{4588, 29},
 	}

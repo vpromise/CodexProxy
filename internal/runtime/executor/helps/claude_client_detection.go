@@ -281,6 +281,9 @@ func measuredClaudeCodeHelperHeadersMatch(headers http.Header, cfg *config.Confi
 		candidate.hasVersion = true
 	}
 	matchesSoftware := meetsClaudeDeviceProfileBaseline(candidate, profile)
+	if !matchesSoftware && profile.version == (claudeCLIVersion{major: 2, minor: 1, patch: 351}) && candidate.version.patch >= 321 && plausibleClaudeCodeVersion(candidate.version, cfg) {
+		matchesSoftware = candidate.PackageVersion == profile.PackageVersion && candidate.RuntimeVersion == profile.RuntimeVersion
+	}
 	if !matchesSoftware && (cfg == nil || strings.TrimSpace(cfg.ClaudeHeaderDefaults.UserAgent) == "") {
 		// The previously measured helper tuple remains valid independently of
 		// the generated fingerprint. Keep the exact SDK/runtime checks.
@@ -333,8 +336,16 @@ func measuredClaudeCodeHelperSessionMatches(headers http.Header, payload []byte)
 	// optional trailing key for sub-agent and forked sessions. Rejecting it would
 	// cloak the helper requests those sessions issue.
 	identityRaw := []byte(userID.String())
+	if entry := gjson.GetBytes(identityRaw, "cc_entrypoint"); entry.Exists() {
+		uaEntry, _ := parseClaudeCodeUserAgentDetails(headerValue(headers, "User-Agent"))
+		if entry.Type != gjson.String || entry.String() == "" || entry.String() != uaEntry {
+			return false
+		}
+	}
 	if !claudeJSONObjectHasKeys(identityRaw, []string{"device_id", "account_uuid", "session_id"}) &&
-		!claudeJSONObjectHasKeys(identityRaw, []string{"device_id", "account_uuid", "session_id", "parent_session_id"}) {
+		!claudeJSONObjectHasKeys(identityRaw, []string{"device_id", "account_uuid", "session_id", "parent_session_id"}) &&
+		!claudeJSONObjectHasKeys(identityRaw, []string{"device_id", "account_uuid", "session_id", "cc_entrypoint"}) &&
+		!claudeJSONObjectHasKeys(identityRaw, []string{"device_id", "account_uuid", "session_id", "parent_session_id", "cc_entrypoint"}) {
 		return false
 	}
 	return headerValue(headers, ClaudeCodeSessionHeader) == gjson.GetBytes(identityRaw, "session_id").String()

@@ -211,10 +211,21 @@ func (e *claudeRenegotiationInfoExt) Read(p []byte) (int, error) {
 	return 5, io.EOF
 }
 
-// claudeCodeTLSClientHelloSpec reproduces the deterministic Bun/BoringSSL
-// ClientHello emitted by Claude Code 2.1.321. Keep the Bun/BoringSSL template
-// aligned with verified native captures when updating the advertised version.
-// The hostname/SNI-first fresh-handshake JA3 is 1523504b38f0fae0d881d4b6554aac1b.
+// ML-DSA TLS 1.3 signature scheme codepoints (IANA TLS SignatureScheme registry),
+// offered by BoringSSL in native Claude Code 2.1.351 (Bun 1.5.0). uTLS v1.8.2
+// does not define named constants for them.
+const (
+	tlsSignatureSchemeMLDSA44 tls.SignatureScheme = 0x0904
+	tlsSignatureSchemeMLDSA65 tls.SignatureScheme = 0x0905
+	tlsSignatureSchemeMLDSA87 tls.SignatureScheme = 0x0906
+)
+
+// claudeCodeTLSClientHelloSpec reproduces the deterministic ClientHello emitted
+// by the native Claude Code 2.1.351 build (Bun 1.5.0, BoringSSL).
+// It offers the hybrid post-quantum group X25519MLKEM768 first, sends key
+// shares for both X25519MLKEM768 and X25519, and prepends ML-DSA-65/87/44 to
+// signature_algorithms. Keep this spec in sync with a fresh native capture
+// whenever the advertised Claude Code version changes.
 func claudeCodeTLSClientHelloSpec() *tls.ClientHelloSpec {
 	return &tls.ClientHelloSpec{
 		CipherSuites: []uint16{
@@ -247,6 +258,7 @@ func claudeCodeTLSClientHelloSpec() *tls.ClientHelloSpec {
 			&tls.ALPNExtension{AlpnProtocols: []string{"http/1.1"}},
 			&tls.StatusRequestExtension{},
 			&tls.SignatureAlgorithmsExtension{SupportedSignatureAlgorithms: []tls.SignatureScheme{
+				tlsSignatureSchemeMLDSA65, tlsSignatureSchemeMLDSA87, tlsSignatureSchemeMLDSA44,
 				tls.ECDSAWithP256AndSHA256,
 				tls.PSSWithSHA256,
 				tls.PKCS1WithSHA256,
@@ -264,7 +276,7 @@ func claudeCodeTLSClientHelloSpec() *tls.ClientHelloSpec {
 			&tls.PSKKeyExchangeModesExtension{Modes: []uint8{tls.PskModeDHE}},
 			&tls.SupportedVersionsExtension{Versions: []uint16{tls.VersionTLS13, tls.VersionTLS12}},
 			// BoringSSL pads only lengths between 0xff and 0x200. The hybrid
-			// key share places the measured 2.1.321 hello above that window,
+			// key share places the measured 2.1.351 hello above that window,
 			// so this extension contributes no bytes on the fresh handshake.
 			&tls.UtlsPaddingExtension{GetPaddingLen: tls.BoringPaddingStyle},
 			// pre_shared_key MUST be the final extension (RFC 8446 4.2.11).
@@ -320,6 +332,7 @@ var claudeCodeMessagesHeaderOrder = []string{
 	"anthropic-version",
 	"x-api-key",
 	"x-app",
+	"x-claude-1p-request-class",
 	"x-claude-code-agent-type",
 	"x-claude-code-compaction",
 	"x-claude-code-context-compacted",

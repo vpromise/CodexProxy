@@ -129,7 +129,7 @@ func testClaudeExecutorUserAgentFields(t *testing.T, stabilize bool) {
 					} else if system.Raw != nativeSystem {
 						t.Fatalf("extended UA changed the native prefix\n got: %s\nwant: %s", system.Raw, nativeSystem)
 					}
-					wantUserAgent := strings.Replace(testCase.userAgent, "claude-cli/2.1.312", "claude-cli/2.1.321", 1)
+					wantUserAgent := strings.Replace(testCase.userAgent, "claude-cli/2.1.312", "claude-cli/2.1.351", 1)
 					if got := claudeNativeHelperHeaderValue(upstreamHeaders, "X-App"); got != xApp {
 						t.Fatalf("upstream X-App = %q, want %q", got, xApp)
 					}

@@ -1732,6 +1732,7 @@ var claudeWireHeaderCasing = map[string]string{
 	"X-Claude-Code-Context-Compacted":   "x-claude-code-context-compacted",
 	"X-Claude-Code-Prev-Tool-Durations": "x-claude-code-prev-tool-durations",
 	"X-Claude-Code-Prompt-Id":           "x-claude-code-prompt-id",
+	"X-Claude-1p-Request-Class":         "x-claude-1p-request-class",
 	"X-Claude-Code-Request-Class":       "x-claude-code-request-class",
 	"X-Claude-Code-Sandy-Plover":        "x-claude-code-sandy-plover",
 

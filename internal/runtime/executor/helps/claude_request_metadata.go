@@ -37,6 +37,24 @@ func ApplyClaudeCodeRequestMetadata(req *http.Request, body []byte, incoming htt
 			}
 		}
 	}
+	// Only main Messages calls on the newer first-party CLI wire carry this hint.
+	const class = "X-Claude-1P-Request-Class"
+	req.Header.Del(class)
+	if v, ok := parseClaudeCLIVersion(req.UserAgent()); ok && v.major == 2 && v.minor == 1 && v.patch >= 345 && !strings.HasSuffix(req.URL.Path, "/count_tokens") {
+		if confirmedNative {
+			if value := HeaderValueCaseInsensitive(incoming, class); value != "" {
+				req.Header.Set(class, value)
+			}
+		}
+		if !IsClaudeSubagentRequest(incoming, body) && !IsClaudeProbeOrHelperRequest(body) {
+			if req.Header.Get(class) == "" {
+				req.Header.Set(class, "main")
+			}
+			if req.Header.Get("X-Claude-Code-Request-Class") == "" {
+				req.Header.Set("X-Claude-Code-Request-Class", "main")
+			}
+		}
+	}
 	// CountTokens omits billing attribution. Preserve explicit native metadata
 	// without synthesizing message-only fields on that endpoint.
 	if strings.HasSuffix(req.URL.Path, "/count_tokens") {

@@ -76,8 +76,8 @@ func TestApplyClaudeHeaders_MessageFeatureBetasFollowCaller(t *testing.T) {
 						t.Errorf("header = %q, want feature betas in observed order after mid-conversation-system: %q", got, wantOrder)
 					}
 				}
-				if !tt.confirmed && req.Header.Get("User-Agent") != "claude-cli/2.1.321 (external, cli)" {
-					t.Errorf("User-Agent = %q, want the 2.1.321 baseline", req.Header.Get("User-Agent"))
+				if !tt.confirmed && req.Header.Get("User-Agent") != "claude-cli/2.1.351 (external, cli)" {
+					t.Errorf("User-Agent = %q, want the 2.1.351 baseline", req.Header.Get("User-Agent"))
 				}
 			})
 		}
@@ -177,7 +177,7 @@ func TestClaudeExecutor_MessageFeatureBetasPreserveEffortControl(t *testing.T) {
 			if gjson.GetBytes(upstreamBody, "betas").Exists() {
 				t.Error("body betas were not lifted to the header")
 			}
-			wantUserAgent := "claude-cli/2.1.321 (external, cli)"
+			wantUserAgent := "claude-cli/2.1.351 (external, cli)"
 			if got := upstreamHeaders.Get("User-Agent"); got != wantUserAgent {
 				t.Errorf("User-Agent = %q, want %q", got, wantUserAgent)
 			}
