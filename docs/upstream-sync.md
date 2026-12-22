@@ -10,6 +10,23 @@ Maintain shared inference, protocol handling, local management and the CLI in th
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
 
+## 2026-12-22 follow-up on incremental collaboration tools
+
+This resolves the discussion entry for [CPA 04920b21a](https://github.com/router-for-me/CLIProxyAPI/commit/04920b21afa579af9dee038fec42b5cd8dffe1d4). The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Two discussion items remain open, covering Chat instruction placement and images in tool results.
+
+**Adapted.** [36472bdbb7206db5d2f14c74ced449afbd227bbb](https://github.com/vpromise/CodexProxy/commit/36472bdbb7206db5d2f14c74ced449afbd227bbb) on parent `12d42f5474a663d7d5f714d64ce213521a0873e6` was published and verified on GitHub main. The source push had no workflow runs, checks or statuses. The configured workflows cover PRs and release tags.
+
+- Keep the existing official Codex client check and the default-off `codex.optimize-multi-agent-v2` setting. Discover collaboration declarations and message tools in one traversal of top-level and incremental tools. A direct `spawn_agent`, `send_message` or `followup_task` function in a collaboration namespace activates the rename across all its declarations in the request. A flat function or a wait-only declaration alone cannot activate it.
+- Preserve the original namespace during API preparation and restore it on client responses, including incremental WebSocket turns. A conflicting user-defined optimized name prevents schema changes at both stages, including removal of `parameters.properties.message.encrypted`. Only spawn declarations need model descriptions.
+
+### Evidence and validation
+
+- Five of seven upstream scenarios reproduced the mismatch before the fix. Message-only declarations also failed HTTP, SSE, compact and both WebSocket execution paths. All passed after adaptation, including the revised local expectation for declarations without spawn. Added mixed nested declarations and a prepared request with a conflicting flat name. Six-turn WebSocket tests cover reuse of one connection, continuation, a user-defined namespace and reactivation.
+- Focused regressions passed ten iterations and five race iterations in the optimizer, executor and OpenAI handlers. Go 1.27.4 on darwin/arm64 with CGO enabled and workspaces disabled. Tree `e5ccd6f56ec8590f8f8bfccd9e42be695cb64cf1`. SHA-256 of the 1,959-file manifest `99a8cf69e8cb3aa822deabd7f0819f78107ae8f24ca15b56722d1f60e434850f` matched the tested inputs before commit.
+- Formatting, diff checks, `go vet -mod=readonly ./...`, `go build -mod=readonly -trimpath -o <scratch>/public ./cmd/server` and `go test -mod=readonly -p 6 -count=1 -timeout 360s -json ./...` passed. The full suite recorded 10,350 test and subtest passes across 74 packages and 20 packages without tests. An isolated PostgreSQL instance exercised credential saves and replay.
+- `go test -mod=readonly -race -p 4 -count=1 -timeout 480s -json ./internal/client/codex/optimize-multi-agent-v2 ./internal/runtime/executor ./sdk/api/handlers/openai ./sdk/api/handlers ./sdk/cliproxy ./sdk/cliproxy/auth ./test` recorded 5,289 test and subtest passes across seven packages.
+- No command exclusions. The ordinary suite skipped the opt-in public IPv4 and Claude TLS capture tests and two 127.0.0.2 subcases for proxy overrides and source dialing. Three WebSocket allocation tests skipped under race instrumentation passed in the ordinary suite. All protocol checks used local fixtures.
+
 ## 2026-12-22 follow-up on Codex WebSocket quota replay
 
 This resolves the discussion entry for [CPA d13d5ee17](https://github.com/router-for-me/CLIProxyAPI/commit/d13d5ee17887212beb49dc85e295f621111e97e5) with a selective adaptation. The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Three discussion items remain open, covering incremental collaboration declarations, Chat instruction placement and images in tool results.
