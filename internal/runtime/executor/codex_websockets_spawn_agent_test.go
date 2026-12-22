@@ -19,11 +19,14 @@ import (
 
 func TestCodexWebsocketsExecutorRestoresMultiAgentV2NamespaceAcrossIncrementalTurns(t *testing.T) {
 	for _, tt := range []struct {
-		name   string
-		stream bool
+		name        string
+		stream      bool
+		messageOnly bool
 	}{
 		{name: "execute"},
 		{name: "stream", stream: true},
+		{name: "execute message only", messageOnly: true},
+		{name: "stream message only", stream: true, messageOnly: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -46,7 +49,11 @@ func TestCodexWebsocketsExecutorRestoresMultiAgentV2NamespaceAcrossIncrementalTu
 					}
 					capturedPayload <- append([]byte(nil), payload...)
 					turn := requestCount.Add(1)
-					completed := []byte(fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_%d","object":"response","status":"completed","output":[{"type":"function_call","name":"spawn_agent","namespace":"collaboration-optimize","arguments":"{}","call_id":"call_%d"}]}}`, turn, turn))
+					tool := "spawn_agent"
+					if tt.messageOnly && turn <= 2 {
+						tool = "send_message"
+					}
+					completed := []byte(fmt.Sprintf(`{"type":"response.completed","response":{"id":"resp_%d","object":"response","status":"completed","output":[{"type":"function_call","name":%q,"namespace":"collaboration-optimize","arguments":"{}","call_id":"call_%d"}]}}`, turn, tool, turn))
 					if errWrite := conn.WriteMessage(websocket.TextMessage, completed); errWrite != nil {
 						t.Errorf("write websocket response: %v", errWrite)
 						return
@@ -101,9 +108,15 @@ func TestCodexWebsocketsExecutorRestoresMultiAgentV2NamespaceAcrossIncrementalTu
 				return responsePayload
 			}
 
-			firstClientPayload := execute(codexSpawnAgentTestPayload())
+			firstRequest := codexSpawnAgentTestPayload()
+			if tt.messageOnly {
+				firstRequest = codexSendMessageTestPayload()
+			}
+			firstClientPayload := execute(firstRequest)
 			firstUpstreamPayload := <-capturedPayload
-			if namespace := gjson.GetBytes(firstUpstreamPayload, "input.0.tools.0.name").String(); namespace != "collaboration-optimize" {
+			if tt.messageOnly {
+				assertCodexSendMessageRequest(t, firstUpstreamPayload, true)
+			} else if namespace := gjson.GetBytes(firstUpstreamPayload, "input.0.tools.0.name").String(); namespace != "collaboration-optimize" {
 				t.Fatalf("first upstream namespace = %q, want collaboration-optimize", namespace)
 			}
 			assertCodexSpawnAgentClientNamespace(t, firstClientPayload)

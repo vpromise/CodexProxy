@@ -31,33 +31,35 @@ func TestCodexExecutorOptimizeMultiAgentV2(t *testing.T) {
 	}})
 	defer modelRegistry.UnregisterClient(clientID)
 
-	var upstreamBody []byte
+	captured := make(chan []byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		upstreamBody, _ = io.ReadAll(request.Body)
+		upstreamBody, _ := io.ReadAll(request.Body)
+		captured <- upstreamBody
+		tool := gjson.GetBytes(upstreamBody, "input.0.tools.0.tools.0.name").String()
 		if request.URL.Path == "/responses/compact" {
 			w.Header().Set("Content-Type", "application/json")
 			namespace := gjson.GetBytes(upstreamBody, "input.0.tools.0.name").String()
-			compact := fmt.Sprintf(`{"id":"resp_1","object":"response.compaction","output":[{"type":"function_call","name":"spawn_agent","namespace":%q,"arguments":"{}","call_id":"call_1"}]}`, namespace)
+			compact := fmt.Sprintf(`{"id":"resp_1","object":"response.compaction","output":[{"type":"function_call","name":%q,"namespace":%q,"arguments":"{}","call_id":"call_1"}]}`, tool, namespace)
 			_, _ = w.Write([]byte(compact))
 			return
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		namespace := gjson.GetBytes(upstreamBody, "input.0.tools.0.name").String()
-		completed := fmt.Sprintf(`data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","output":[{"type":"function_call","name":"spawn_agent","namespace":%q,"arguments":"{}","call_id":"call_1"}]}}`+"\n\n", namespace)
+		completed := fmt.Sprintf(`data: {"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","output":[{"type":"function_call","name":%q,"namespace":%q,"arguments":"{}","call_id":"call_1"}]}}`+"\n\n", tool, namespace)
 		_, _ = w.Write([]byte(completed))
 	}))
 	defer server.Close()
 
-	payload := codexSpawnAgentTestPayload()
 	auth := &cliproxyauth.Auth{Attributes: map[string]string{
 		"base_url": server.URL,
 		"api_key":  "test",
 	}}
 
 	tests := []struct {
-		name    string
-		enabled bool
-		mode    string
+		name        string
+		enabled     bool
+		mode        string
+		messageOnly bool
 	}{
 		{name: "execute enabled", enabled: true, mode: "execute"},
 		{name: "execute disabled", enabled: false, mode: "execute"},
@@ -65,10 +67,17 @@ func TestCodexExecutorOptimizeMultiAgentV2(t *testing.T) {
 		{name: "stream disabled", enabled: false, mode: "stream"},
 		{name: "compact enabled", enabled: true, mode: "compact"},
 		{name: "compact disabled", enabled: false, mode: "compact"},
+		{name: "execute message only", enabled: true, mode: "execute", messageOnly: true},
+		{name: "stream message only", enabled: true, mode: "stream", messageOnly: true},
+		{name: "compact message only", enabled: true, mode: "compact", messageOnly: true},
+		{name: "disabled message only", mode: "execute", messageOnly: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			upstreamBody = nil
+			payload := codexSpawnAgentTestPayload()
+			if tt.messageOnly {
+				payload = codexSendMessageTestPayload()
+			}
 			executor := NewCodexExecutor(&config.Config{Codex: config.CodexConfig{OptimizeMultiAgentV2: tt.enabled}})
 			ctx := codexSpawnAgentTestContext()
 			headers := http.Header{"User-Agent": []string{"overridden-client/1.0"}}
@@ -83,6 +92,9 @@ func TestCodexExecutorOptimizeMultiAgentV2(t *testing.T) {
 					t.Fatalf("ExecuteStream() error = %v", errExecute)
 				}
 				for chunk := range result.Chunks {
+					if chunk.Err != nil {
+						t.Fatal(chunk.Err)
+					}
 					clientPayload = append(clientPayload, chunk.Payload...)
 				}
 			case "compact":
@@ -100,10 +112,41 @@ func TestCodexExecutorOptimizeMultiAgentV2(t *testing.T) {
 				clientPayload = response.Payload
 			}
 
-			assertCodexSpawnAgentOptimization(t, upstreamBody, modelID, tt.enabled)
-			assertCodexSpawnAgentRequestMessage(t, upstreamBody, tt.enabled)
+			upstreamBody := <-captured
+			if tt.messageOnly {
+				assertCodexSendMessageRequest(t, upstreamBody, tt.enabled)
+			} else {
+				assertCodexSpawnAgentOptimization(t, upstreamBody, modelID, tt.enabled)
+				assertCodexSpawnAgentRequestMessage(t, upstreamBody, tt.enabled)
+			}
 			assertCodexSpawnAgentClientNamespace(t, clientPayload)
 		})
+	}
+}
+
+func codexSendMessageTestPayload() []byte {
+	return []byte(`{"model":"gpt-5.4","input":[
+		{"type":"additional_tools","role":"developer","tools":[
+			{"type":"namespace","name":"collaboration","tools":[
+				{"type":"function","name":"send_message","description":"Send a message.","parameters":{"type":"object","properties":{"message":{"type":"string","encrypted":true}}}}
+			]}
+		]},
+		{"type":"message","role":"user","content":[{"type":"input_text","text":"Reply OK."}]}
+	]}`)
+}
+
+func assertCodexSendMessageRequest(t *testing.T, payload []byte, enabled bool) {
+	t.Helper()
+	want := "collaboration"
+	if enabled {
+		want = "collaboration-optimize"
+	}
+	ns := gjson.GetBytes(payload, "input.0.tools.0")
+	if ns.Get("name").String() != want || ns.Get("tools.0.name").String() != "send_message" {
+		t.Fatalf("unexpected message-only tools: %s", ns.Raw)
+	}
+	if ns.Get("tools.0.parameters.properties.message.encrypted").Exists() == enabled {
+		t.Fatalf("unexpected message schema: %s", ns.Raw)
 	}
 }
 
