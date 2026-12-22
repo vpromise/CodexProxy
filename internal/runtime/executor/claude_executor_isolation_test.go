@@ -228,3 +228,30 @@ func TestClaudeIsolationPreservesCredentialIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeEmptyAnthropicTextBlocks(t *testing.T) {
+	for _, m := range []string{"execute", "stream", "count"} {
+		t.Run(m, func(t *testing.T) {
+			p, err := sjson.SetRawBytes(claudeIsolationNativeBody("66666666-7777-4888-8999-aaaaaaaaaaaa", ""), "messages", []byte(`[{"role":"user","content":"Say hello."},{"role":"assistant","content":[{"type":"text","text":""}]},{"role":"user","content":"Try again."}]`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := captureIsolatedClaudeRequest(t, false, m, p, nil, sdktranslator.FormatClaude)
+			if gjson.GetBytes(c.Body, "messages.#").Int() != 2 || gjson.GetBytes(c.Body, "messages.1.role").String() != "user" {
+				t.Error("empty assistant turn reached Anthropic")
+			}
+		})
+	}
+}
+
+func TestEmptyClaudeBlocksKeepOtherContent(t *testing.T) {
+	const keep = `{"type":"text","text":"  "},{"type":"tool_use","input":{"text":""}},{"type":"thinking","thinking":"x","signature":"test"}`
+	const empty = `{"type":"text","text":""}`
+	raw := []byte(`{"messages":[{"role":"assistant","content":[` + empty + "," + keep + "," + empty + `]}]}`)
+	if got := stripEmptyAnthropicTextBlocks(raw, "https://gateway.example.org"); string(got) != string(raw) {
+		t.Fatal("third-party history changed")
+	}
+	if got := stripEmptyAnthropicTextBlocks(raw, "https://api.anthropic.com"); gjson.GetBytes(got, "messages.0.content").Raw != "["+keep+"]" {
+		t.Fatalf("unexpected history %s", got)
+	}
+}

@@ -55,10 +55,15 @@ type oaiToResponsesState struct {
 	MsgItemAdded    map[int]bool // whether response.output_item.added emitted for message
 	MsgContentAdded map[int]bool // whether response.content_part.added emitted for message
 	// function item state
-	FuncItemAdded  map[string]bool
-	FuncItemCustom map[string]bool
-	FuncArgsDone   map[string]bool
-	FuncItemDone   map[string]bool
+	FuncItemAdded          map[string]bool
+	FuncItemCustom         map[string]bool
+	FuncArgsDone           map[string]bool
+	FuncItemDone           map[string]bool
+	FuncChoiceIx           map[string]int
+	FuncFinalArgs          map[string]string
+	FuncItemStatus         map[string]string
+	ChoiceFinishReason     map[int]string
+	IncompleteFinishReason string
 	// names of freeform ("custom") tools from the original request; calls to
 	// these are emitted as custom_tool_call items instead of function_call
 	CustomToolNames map[string]struct{}
@@ -200,7 +205,7 @@ func buildResponsesCompletedEvent(st *oaiToResponsesState, requestRawJSON []byte
 				txt = b.String()
 			}
 			msgStatus := "completed"
-			if _, isInc := incompleteByFinishReason(st.FinishReason); isInc {
+			if _, isInc := incompleteByFinishReason(st.choiceFinishReason(i)); isInc {
 				msgStatus = "incomplete"
 			}
 			item := []byte(`{"id":"","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":""}],"role":"assistant"}`)
@@ -215,16 +220,10 @@ func buildResponsesCompletedEvent(st *oaiToResponsesState, requestRawJSON []byte
 			if !st.FuncItemDone[key] {
 				continue
 			}
-			args := ""
-			if b := st.FuncArgsBuf[key]; b != nil {
-				args = b.String()
-			}
+			args := st.FuncFinalArgs[key]
 			callID := st.FuncCallIDs[key]
 			name := st.FuncNames[key]
-			toolStatus := "completed"
-			if _, isInc := incompleteByFinishReason(st.FinishReason); isInc {
-				toolStatus = "incomplete"
-			}
+			toolStatus := st.FuncItemStatus[key]
 			if st.FuncItemCustom[key] {
 				item := []byte(`{"id":"","type":"custom_tool_call","status":"completed","input":"","call_id":"","name":""}`)
 				item, _ = sjson.SetBytes(item, "id", fmt.Sprintf("ctc_%s", callID))
@@ -403,7 +402,7 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		st.FuncItemAdded[key] = true
 	}
 	emitPendingFunctionArgs := func(key string) {
-		if !st.FuncItemAdded[key] || st.FuncItemCustom[key] {
+		if st.FuncItemDone[key] || st.FuncArgsDone[key] || !st.FuncItemAdded[key] || st.FuncItemCustom[key] {
 			return
 		}
 		argsBuf := st.FuncArgsBuf[key]
@@ -435,6 +434,11 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		st.ReasoningID = ""
 		st.ReasoningIndex = 0
 		st.FuncArgsBuf = make(map[string]*strings.Builder)
+		st.FuncChoiceIx = make(map[string]int)
+		st.FuncFinalArgs = make(map[string]string)
+		st.FuncItemStatus = make(map[string]string)
+		st.ChoiceFinishReason = make(map[int]string)
+		st.IncompleteFinishReason = ""
 		st.FuncNames = make(map[string]string)
 		st.FuncCallIDs = make(map[string]string)
 		st.FuncOutputIx = make(map[string]int)
@@ -533,7 +537,7 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		out = append(out, emitRespEvent("response.content_part.done", partDone))
 
 		msgStatus := "completed"
-		if _, isInc := incompleteByFinishReason(st.FinishReason); isInc {
+		if _, isInc := incompleteByFinishReason(st.choiceFinishReason(idx)); isInc {
 			msgStatus = "incomplete"
 		}
 		itemDone := []byte(`{"type":"response.output_item.done","sequence_number":0,"output_index":0,"item":{"id":"","type":"message","status":"completed","content":[{"type":"output_text","annotations":[],"logprobs":[],"text":""}],"role":"assistant"}}`)
@@ -551,10 +555,13 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 		delete(st.MsgCurrentID, idx)
 	}
 
-	finalizeOpenItems := func() {
+	finalizeOpenItems := func(finishedChoice int) {
 		if len(st.MsgItemAdded) > 0 {
 			idxs := make([]int, 0, len(st.MsgItemAdded))
 			for idx := range st.MsgItemAdded {
+				if !isDone && idx != finishedChoice {
+					continue
+				}
 				idxs = append(idxs, idx)
 			}
 			sort.Slice(idxs, func(i, j int) bool { return st.MsgOutputIx[idxs[i]] < st.MsgOutputIx[idxs[j]] })
@@ -581,18 +588,20 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 			return left < right || (left == right && keys[i] < keys[j])
 		})
 		for _, key := range keys {
-			if st.FuncItemDone[key] {
+			if st.FuncItemDone[key] || (!isDone && st.FuncChoiceIx[key] != finishedChoice) {
 				continue
 			}
 			b := st.FuncArgsBuf[key]
 			hasArgs := b != nil && b.Len() > 0
-			_, isIncomplete := incompleteByFinishReason(st.FinishReason)
-			isExplicitToolFinish := st.FinishReason == "tool_calls" || st.FinishReason == "stop"
-
-			// If stream ended without finish_reason:
-			// If no arguments or partial/invalid JSON arguments were received, do not synthesize empty arguments
-			// or complete the in-flight tool call item as successfully completed.
-			if st.FinishReason == "" && (!hasArgs || !gjson.Valid(b.String())) {
+			reason := st.choiceFinishReason(st.FuncChoiceIx[key])
+			_, isIncomplete := incompleteByFinishReason(reason)
+			isExplicitToolFinish := reason == "tool_calls" || reason == "stop"
+			// A finish hint can precede the rest of the argument JSON. Only an
+			// explicit truncation can seal a partial ordinary function call.
+			if !hasArgs && reason == "" {
+				continue
+			}
+			if hasArgs && !isIncomplete && !gjson.Valid(b.String()) && !(isDone && reason != "" && st.FuncItemCustom[key]) {
 				continue
 			}
 
@@ -615,6 +624,8 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 				toolStatus = "incomplete"
 			}
 
+			st.FuncFinalArgs[key] = args
+			st.FuncItemStatus[key] = toolStatus
 			if st.FuncItemCustom[key] {
 				input := unwrapCustomToolInput(args)
 				inputDone := []byte(`{"type":"response.custom_tool_call_input.done","sequence_number":0,"item_id":"","output_index":0,"input":""}`)
@@ -659,15 +670,8 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 	}
 
 	if isDone {
-		finalizeOpenItems()
-		hasActiveUnfinishedTool := false
-		for key := range st.FuncItemAdded {
-			if !st.FuncItemDone[key] {
-				hasActiveUnfinishedTool = true
-				break
-			}
-		}
-		if hasActiveUnfinishedTool {
+		finalizeOpenItems(-1)
+		if st.hasUnfinishedToolCall() {
 			return out
 		}
 		if len(st.Messages) == 0 && len(st.MsgItemAdded) == 0 && len(st.FuncItemAdded) == 0 && (len(st.Reasonings) == 0 || st.FinishReason == "") {
@@ -786,18 +790,22 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 
 				// tool calls
 				if tcs := delta.Get("tool_calls"); tcs.Exists() && tcs.IsArray() && len(tcs.Array()) > 0 {
-					if st.ReasoningID != "" {
-						stopReasoning(st.ReasoningBuf.String())
-						st.ReasoningBuf.Reset()
-					}
-					// Before emitting any function events, if a message is open for this index,
-					// close its text/content to match Codex expected ordering.
-					emitMessageItemDone(idx)
-
 					tcs.ForEach(func(_, tc gjson.Result) bool {
 						toolIndex := int(tc.Get("index").Int())
 						key := toolStateKey(idx, toolIndex)
+						if st.FuncItemDone[key] {
+							return true
+						}
+						if st.ReasoningID != "" {
+							stopReasoning(st.ReasoningBuf.String())
+							st.ReasoningBuf.Reset()
+						}
+						// Before emitting any function events, if a message is open for this index,
+						// close its text/content to match Codex expected ordering.
+						emitMessageItemDone(idx)
+
 						if st.FuncArgsBuf[key] == nil {
+							st.FuncChoiceIx[key] = idx
 							st.FuncArgsBuf[key] = &strings.Builder{}
 							st.FuncOutputIx[key] = allocOutputIndex()
 						}
@@ -823,8 +831,8 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponses(ctx context.Context, 
 			// deferred until the terminal [DONE] marker so late usage-only chunks can
 			// still populate response.usage.
 			if fr := choice.Get("finish_reason"); fr.Exists() && fr.String() != "" {
-				st.FinishReason = fr.String()
-				finalizeOpenItems()
+				st.recordFinishReason(idx, fr.String())
+				finalizeOpenItems(idx)
 			}
 
 			return true
@@ -1071,6 +1079,51 @@ func ConvertOpenAIChatCompletionsResponseToOpenAIResponsesNonStream(_ context.Co
 	return resp
 }
 
+func (st *oaiToResponsesState) recordFinishReason(choiceIdx int, reason string) {
+	reason = strings.Clone(reason)
+	if reason == "" {
+		return
+	}
+	_, isInc := incompleteByFinishReason(reason)
+	if isInc && st.IncompleteFinishReason == "" {
+		st.IncompleteFinishReason = reason
+	}
+	if st.ChoiceFinishReason == nil {
+		st.ChoiceFinishReason = make(map[int]string)
+	}
+	if _, prevInc := incompleteByFinishReason(st.ChoiceFinishReason[choiceIdx]); !prevInc {
+		st.ChoiceFinishReason[choiceIdx] = reason
+	}
+	if st.IncompleteFinishReason != "" {
+		st.FinishReason = st.IncompleteFinishReason
+	} else {
+		st.FinishReason = reason
+	}
+}
+
+func (st *oaiToResponsesState) choiceFinishReason(choiceIdx int) string {
+	if st.ChoiceFinishReason != nil {
+		if reason := st.ChoiceFinishReason[choiceIdx]; reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+func (st *oaiToResponsesState) hasUnfinishedToolCall() bool {
+	for key := range st.FuncArgsBuf {
+		if !st.FuncItemDone[key] {
+			return true
+		}
+	}
+	for key := range st.FuncItemAdded {
+		if !st.FuncItemDone[key] {
+			return true
+		}
+	}
+	return false
+}
+
 // CanFinalizeResponseStream permits a clean EOF only after item completion and
 // a finish reason; usage-only chunks may still arrive before that EOF.
 func (st *oaiToResponsesState) CanFinalizeResponseStream() bool {
@@ -1080,12 +1133,7 @@ func (st *oaiToResponsesState) CanFinalizeResponseStream() bool {
 	if len(st.MsgItemAdded) > 0 {
 		return false
 	}
-	for key := range st.FuncItemAdded {
-		if !st.FuncItemDone[key] {
-			return false
-		}
-	}
-	return st.ReasoningID == ""
+	return !st.hasUnfinishedToolCall() && st.ReasoningID == ""
 }
 
 // Reasoning fields take precedence over duplicated typed thinking content.

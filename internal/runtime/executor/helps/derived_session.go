@@ -1,6 +1,8 @@
 package helps
 
 import (
+	"context"
+	"net/http"
 	"strings"
 
 	"github.com/google/uuid"
@@ -49,4 +51,31 @@ func metadataString(metadata map[string]any, key string) string {
 	}
 	value, _ := metadata[key].(string)
 	return strings.TrimSpace(value)
+}
+
+// CodexHeaderSessionUUID separates caller-owned sessions from routing and execution IDs.
+func CodexHeaderSessionUUID(ctx context.Context, metadata map[string]any, headers http.Header) string {
+	for _, name := range []string{"X-Session-Id", "Session-Id", "Session_id", "X-Session-Affinity"} {
+		for key, values := range headers {
+			if !strings.EqualFold(key, name) {
+				continue
+			}
+			for _, raw := range values {
+				id := cliproxysession.NormalizeExplicitID(raw)
+				if id == "" {
+					continue
+				}
+				caller := metadataString(metadata, cliproxyexecutor.CallerScopeMetadataKey)
+				if caller == "" {
+					caller = cliproxysession.CallerScope(APIKeyFromContext(ctx))
+				}
+				kind := "header:"
+				if name == "X-Session-Affinity" {
+					kind = "affinity:"
+				}
+				return stableProviderSessionUUID("codex", "header-session", caller+"\x00"+kind+id)
+			}
+		}
+	}
+	return ""
 }

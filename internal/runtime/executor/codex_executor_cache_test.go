@@ -392,3 +392,48 @@ func TestCodexExecutorCacheHelper_ClaudeAgentScopeUsesResolvedModelAcrossHTTPAnd
 		t.Fatalf("HTTP/WebSocket prompt keys differ: http=%q websocket=%q", childKey, websocketKey)
 	}
 }
+
+func TestCodexHeaderOnlyCacheIsolation(t *testing.T) {
+	for _, format := range []sdktranslator.Format{sdktranslator.FormatClaude, sdktranslator.FormatOpenAI} {
+		for _, header := range []string{"X-Session-Id", "X-Session-Affinity"} {
+			key := func(session, caller, body string) string {
+				req := cliproxyexecutor.Request{Model: "gpt-5", Payload: []byte(body), Metadata: map[string]any{cliproxyexecutor.CallerScopeMetadataKey: caller}}
+				cache, err := resolveCodexPromptCache(t.Context(), format, req, req.Payload, http.Header{header: {session}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cache.ID
+			}
+			k := key("one", "a", "{}")
+			if _, err := uuid.Parse(k); err != nil || k != key("one", "a", "{}") || k == key("two", "a", "{}") || k == key("one", "b", "{}") {
+				t.Errorf("%s %s lacks scoped stable cache ID", format, header)
+			}
+			if key("bad\nsession", "a", "{}") != "" || key("one", "a", `{"prompt_cache_key":"keep"}`) != "keep" {
+				t.Errorf("%s %s invalid precedence", format, header)
+			}
+		}
+	}
+}
+func TestCodexConfiguredOAuthUserAgentWithCloaking(t *testing.T) {
+	cfg := &config.Config{CodexHeaderDefaults: config.CodexHeaderDefaults{UserAgent: " custom-agent "}}
+	for _, key := range []bool{false, true} {
+		a := &cliproxyauth.Auth{Provider: "codex"}
+		want := "custom-agent"
+		if key {
+			a.Attributes = map[string]string{"api_key": "synthetic"}
+			want = codexUserAgent
+		}
+		for _, mode := range []string{"http", "stream", "websocket"} {
+			r := httptest.NewRequest("POST", "https://example.invalid/", nil)
+			r.Header.Set("User-Agent", "client")
+			if mode == "websocket" {
+				r.Header = applyCodexWebsocketHeaders(t.Context(), r.Header, a, "synthetic", cfg, false)
+			} else {
+				applyCodexHeaders(r, a, "synthetic", mode == "stream", cfg)
+			}
+			if r.UserAgent() != want || r.Header.Get("Originator") != codexOriginator {
+				t.Errorf("%s UA=%q originator=%q", mode, r.UserAgent(), r.Header.Get("Originator"))
+			}
+		}
+	}
+}

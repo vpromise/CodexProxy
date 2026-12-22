@@ -119,7 +119,8 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	} else if rebuildMidSystemMessageEnabled(e.cfg, auth) {
 		body = rebuildMidSystemMessagesToTopLevel(body)
 	}
-	// Only caller-requested model suffixes may change the native prompt.
+	// Validate subsequent mutations against the cleaned, provider-ready prompt.
+	body = stripEmptyAnthropicTextBlocks(body, baseURL)
 	nativePrompt := body
 
 	// Apply cloaking (system prompt injection, fake user ID, sensitive word obfuscation)

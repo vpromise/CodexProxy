@@ -1134,8 +1134,12 @@ func TestApplyCodexWebsocketHeadersDefaultsToCodexCloaking(t *testing.T) {
 
 			headers = applyCodexWebsocketHeaders(ctx, headers, tt.auth, tt.token, cfg, false)
 
-			if got := headers.Get("User-Agent"); got != codexUserAgent {
-				t.Fatalf("User-Agent = %q, want %q", got, codexUserAgent)
+			wantUA := "config-ua"
+			if tt.name == "API key" {
+				wantUA = codexUserAgent
+			}
+			if got := headers.Get("User-Agent"); got != wantUA {
+				t.Fatalf("User-Agent = %q, want %q", got, wantUA)
 			}
 			if got := headers.Get("Originator"); got != codexOriginator {
 				t.Fatalf("Originator = %q, want %q", got, codexOriginator)

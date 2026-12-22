@@ -421,3 +421,33 @@ func (e *ClaudeExecutor) HttpRequest(ctx context.Context, auth *cliproxyauth.Aut
 	httpClient := helps.NewUtlsHTTPClient(ctx, e.cfg, auth, 0)
 	return httpClient.Do(httpReq)
 }
+
+// Strip only zero-length top-level text blocks on first-party Messages requests.
+// Whitespace, nested tool input, signed thinking and caller payload overrides stay intact.
+func stripEmptyAnthropicTextBlocks(body []byte, baseURL string) []byte {
+	if !isAnthropicUpstreamBase(baseURL) || !bytes.Contains(body, []byte(`""`)) {
+		return body
+	}
+	turns := util.ParseGJSONBytesNoCopy(body).Get("messages").Array()
+	for i := len(turns) - 1; i >= 0; i-- {
+		content := turns[i].Get("content")
+		if !content.IsArray() || !strings.Contains(content.Raw, `""`) {
+			continue
+		}
+		parts := content.Array()
+		var empty []int
+		for j, part := range parts {
+			if part.Get("type").String() == "text" && part.Get("text").Raw == `""` {
+				empty = append(empty, j)
+			}
+		}
+		if len(empty) > 0 && len(empty) == len(parts) && turns[i].Get("role").String() == "assistant" {
+			body, _ = sjson.DeleteBytes(body, fmt.Sprintf("messages.%d", i))
+			continue
+		}
+		for j := len(empty) - 1; j >= 0; j-- {
+			body, _ = sjson.DeleteBytes(body, fmt.Sprintf("messages.%d.content.%d", i, empty[j]))
+		}
+	}
+	return body
+}

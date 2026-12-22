@@ -323,14 +323,18 @@ func applyCodexHeadersFromSources(r *http.Request, auth *cliproxyauth.Auth, toke
 		attrs = auth.Attributes
 	}
 	util.ApplyCustomHeadersFromAttrs(r, attrs, ginHeaders)
-	applyCodexCloakingHeaders(r.Header, cfg)
+	applyCodexCloakingHeaders(r.Header, cfg, auth)
 }
 
-func applyCodexCloakingHeaders(headers http.Header, cfg *config.Config) {
+func applyCodexCloakingHeaders(headers http.Header, cfg *config.Config, auth *cliproxyauth.Auth) {
 	if headers == nil || cfg == nil || cfg.Codex.DisableCodexCloaking {
 		return
 	}
-	headers.Set("User-Agent", codexUserAgent)
+	ua, _ := codexHeaderDefaults(cfg, auth)
+	if ua == "" {
+		ua = codexUserAgent
+	}
+	headers.Set("User-Agent", ua)
 	headers.Set("Originator", codexOriginator)
 }
 
@@ -497,26 +501,25 @@ func resolveCodexPromptCache(ctx context.Context, from sdktranslator.Format, req
 		if ok {
 			cache = cached
 		}
-	} else if sourceFormatEqual(from, sdktranslator.FormatOpenAIResponse) {
-		promptCacheKey := gjson.GetBytes(req.Payload, "prompt_cache_key")
-		if promptCacheKey.Exists() {
-			cache.ID = promptCacheKey.String()
-		}
-	} else if sourceFormatEqual(from, sdktranslator.FormatOpenAI) {
-		if promptCacheKey := gjson.GetBytes(req.Payload, "prompt_cache_key"); promptCacheKey.Exists() {
-			cache.ID = strings.TrimSpace(promptCacheKey.String())
-		}
-		if cache.ID == "" {
-			cache.ID = helps.ProviderSessionUUID("codex", req.Metadata)
-		}
-		if cache.ID == "" {
-			if apiKey := strings.TrimSpace(helps.APIKeyFromContext(ctx)); apiKey != "" {
-				cache.ID = uuid.NewSHA1(uuid.NameSpaceOID, []byte("cli-proxy-api:codex:prompt-cache:"+apiKey)).String()
-			}
+	}
+	isChat := sourceFormatEqual(from, sdktranslator.FormatOpenAI)
+	useHeader := isChat || sourceFormatEqual(from, sdktranslator.FormatClaude)
+	if cache.ID == "" && (useHeader || sourceFormatEqual(from, sdktranslator.FormatOpenAIResponse)) {
+		cache.ID = gjson.GetBytes(req.Payload, "prompt_cache_key").String()
+		if useHeader {
+			cache.ID = strings.TrimSpace(cache.ID)
 		}
 	}
 	if cache.ID == "" {
 		cache.ID = helps.ProviderSessionUUID("codex", req.Metadata)
+	}
+	if cache.ID == "" && useHeader {
+		cache.ID = helps.CodexHeaderSessionUUID(ctx, req.Metadata, headers)
+	}
+	if cache.ID == "" && isChat {
+		if apiKey := strings.TrimSpace(helps.APIKeyFromContext(ctx)); apiKey != "" {
+			cache.ID = uuid.NewSHA1(uuid.NameSpaceOID, []byte("cli-proxy-api:codex:prompt-cache:"+apiKey)).String()
+		}
 	}
 	return cache, nil
 }

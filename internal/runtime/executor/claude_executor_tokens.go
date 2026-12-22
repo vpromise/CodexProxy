@@ -206,7 +206,8 @@ func (e *ClaudeExecutor) countTokensUpstream(ctx context.Context, auth *cliproxy
 	} else if rebuildMidSystemMessageEnabled(e.cfg, auth) {
 		body = rebuildMidSystemMessagesToTopLevel(body)
 	}
-	// Only caller-requested model suffixes may change the native prompt.
+	// Validate subsequent mutations against the cleaned, provider-ready prompt.
+	body = stripEmptyAnthropicTextBlocks(body, baseURL)
 	nativePrompt := body
 	directAnthropic := isAnthropicUpstreamBase(baseURL)
 	// Claude Code's count_tokens carries only model, messages and tools, so the
