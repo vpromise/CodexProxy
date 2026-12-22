@@ -10,6 +10,25 @@ Maintain shared inference, protocol handling, local management and the CLI in th
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
 
+## 2026-12-22 follow-up on file credential kinds
+
+This supersedes the discussion entry for [CPA 4481f7901](https://github.com/router-for-me/CLIProxyAPI/commit/4481f79016da72643d06e06989b570cef92de95e) for the supported file and plugin paths. The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Five discussion items from that review remain open.
+
+**Partial adaptation.** [c3255bc470708a9013add72150c37c6442ac6b34](https://github.com/vpromise/CodexProxy/commit/c3255bc470708a9013add72150c37c6442ac6b34) on parent `44aa4d5a410201687145504df6f0c21bd2eaea4b` was published and verified on GitHub main. The source push had no workflow runs, checks or statuses. The configured workflows cover PRs and release tags.
+
+- Keep explicit file and plugin kinds across initial load, saves and watcher reloads. A plugin attribute takes precedence over file metadata. Normalize known aliases for runtime decisions, preserve custom attributes and retain the original file declaration. Keep legacy defaults for undeclared records. No file migration or changes to provider registration.
+- Skip OAuth scheduling, unauthorized refresh and executor refresh for API keys. A switch between a key and OAuth changes the credential version even when token strings are unchanged. Reject stale results and check for a changed local file before persisting a refresh. Preserve the existing Claude shared metadata lock and the native Codex file version checks.
+- Use declared keys before stale OAuth values. Keep file keys separate from configured key routing and hide them in management and plugin summaries. Use a fixed file-key usage source and retain the auth index. Preserve the existing authorized file download and configured key usage contracts. Provider-specific flows absent from the fork remain excluded.
+
+### Evidence and validation
+
+- Synthetic fixtures reproduced explicit Codex and Claude API keys becoming OAuth after reload, stale refresh overwrites both in memory and before watcher notification, and secret exposure in summaries and usage. Five focused iterations passed on the final inputs, covering plugin overrides, raw file preservation, legacy behavior and refresh rejection.
+- The first broad run caught a concurrent metadata read and a previous test that expected OAuth retry scheduling for a static key. Use the shared locked reader. The updated regression forbids the refresh call and retry scheduling for a key and still requires retry for nonterminal OAuth failures. The shared Claude reader race tests passed five iterations before the final suite.
+- Go 1.27.4 on darwin/arm64 with CGO enabled and workspaces disabled. Tree `947a0b17c165b5b8173bd32754e68a05a8658b4c`. SHA-256 of the 1,957-file manifest `04c26a9e93f894a5af46ee5001b77f936f1bdf533e137bc880b9342455d19c87` matched the tested inputs before commit.
+- Formatting, diff checks, `go vet -mod=readonly ./...`, `go build -mod=readonly -trimpath -o <scratch>/public ./cmd/server` and `go test -mod=readonly -p 6 -count=1 -timeout 360s -json ./...` passed. The final full suite recorded 10,307 test and subtest passes across 74 packages and 20 packages without tests. An isolated PostgreSQL instance exercised credential saves and replay.
+- `go test -mod=readonly -race -p 4 -count=1 -timeout 480s -json` passed with 6,290 test and subtest passes in `./sdk/cliproxy/auth ./sdk/auth ./internal/watcher/synthesizer ./internal/pluginhost ./internal/runtime/executor ./internal/runtime/executor/helps ./internal/api/handlers/management ./sdk/cliproxy ./internal/store`.
+- No command exclusions. The full run skipped the opt-in TestPoolEgressPublicIPv4 and TestClaudeCodeTLSClientHelloCapture and the 127.0.0.2 subcases of TestPoolEgressHTTPOverridesAllProxyPaths and TestPoolEgressSourceDialer. The race run had the same skips except for TestPoolEgressSourceDialer. No live accounts or inference services were used.
+
 ## 2026-12-22 follow-up on native HTTP 405 responses
 
 This supersedes the discussion entry for [CPA c59cd6c16](https://github.com/router-for-me/CLIProxyAPI/commit/c59cd6c168269abf13f95f7c49e4dc7a334c65e9) for native Codex and Claude only. The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Six discussion items from that review remain open.
