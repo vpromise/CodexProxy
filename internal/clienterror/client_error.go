@@ -92,6 +92,14 @@ func IsRequestFault(status int, err error) bool {
 	if status == http.StatusUnauthorized && hasAuthenticationErrorBody(err) {
 		return false
 	}
+	// A bare 405 can still be retried on a different compatible backend.
+	// The auth manager marks native method failures before returning them.
+	if status == http.StatusMethodNotAllowed {
+		var scoped interface{ IsRequestScoped() bool }
+		if errors.As(err, &scoped) && scoped.IsRequestScoped() {
+			return true
+		}
+	}
 	if IsCloudflareSignatureBlock(status, err) || IsClaudeThreadNotFound(status, err) {
 		return true
 	}

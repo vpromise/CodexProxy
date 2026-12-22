@@ -207,6 +207,7 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, result Resul
 				break
 			}
 			if chunk.Err != nil {
+				chunk.Err = scopeMethodError(auth, chunk.Err)
 				recordFailure(chunk.Err)
 				if send(chunk) && ephemeralResult {
 					// Home owns the selection until its source finishes or is canceled.
@@ -358,6 +359,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 					return nil, errCancel
 				}
 			}
+			errStream = scopeMethodError(auth, errStream)
 			result, action, matched := m.classifyStreamFailure(baseResult(), auth, errStream)
 			result.claudeAccessRejected = claudeauth.IsAccessTokenRejection(errStream)
 			m.recordExecutionResult(ctx, result, auth, ephemeralResult)
@@ -407,6 +409,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 					return nil, errCancel
 				}
 			}
+			bootstrapErr = scopeMethodError(auth, bootstrapErr)
 			result, action, matched := m.classifyStreamFailure(baseResult(), auth, bootstrapErr)
 			m.recordExecutionResult(ctx, result, auth, ephemeralResult)
 			if isRequestScopedStop(action, matched) {

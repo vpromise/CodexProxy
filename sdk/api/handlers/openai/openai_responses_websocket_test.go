@@ -5708,3 +5708,14 @@ func TestCloudflare1010ResponsesWebsocket(t *testing.T) {
 		t.Fatal("ordinary 403 must still release the pinned credential")
 	}
 }
+
+func TestResponsesWebsocketMethodNotAllowed(t *testing.T) {
+	msg := &interfaces.ErrorMessage{StatusCode: 405, Error: fmt.Errorf("wrapped: %w", coreauth.NewRequestScopedError("method not allowed", 405))}
+	if !shouldExposeResponsesUpstreamError(msg) || shouldReleaseResponsesWebsocketPinnedAuth(msg) || shouldReplayResponsesWebsocketPinnedAuthFailure(msg) {
+		t.Fatal("native 405 must reach the client without releasing or replaying the pinned credential")
+	}
+	msg.Error = errors.New("method not allowed")
+	if shouldExposeResponsesUpstreamError(msg) {
+		t.Fatal("bare 405 has no native routing information")
+	}
+}

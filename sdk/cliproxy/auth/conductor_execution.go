@@ -489,6 +489,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 			}
 			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, Options: execOpts, AttemptStartedAt: attemptStartedAt}
 			if errExec != nil {
+				errExec = scopeMethodError(auth, errExec)
 				result.Error = resultErrorFromError(errExec)
 				result.claudeAccessRejected = claudeauth.IsAccessTokenRejection(errExec)
 				if ra := retryAfterFromError(errExec); ra != nil {
@@ -704,6 +705,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 			}
 			result := Result{AuthID: auth.ID, Provider: provider, Model: resultModel, RouteModel: routeModel, Success: errExec == nil, Options: execOpts, AttemptStartedAt: attemptStartedAt, SkipQuotaObservation: true}
 			if errExec != nil {
+				errExec = scopeMethodError(auth, errExec)
 				result.Error = resultErrorFromError(errExec)
 				if ra := retryAfterFromError(errExec); ra != nil {
 					result.RetryAfter = ra

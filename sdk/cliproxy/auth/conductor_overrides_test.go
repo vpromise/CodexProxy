@@ -1489,6 +1489,7 @@ func TestManager_RequestScopedErrorStopsCredentialFallbackWithoutSuspendingAuth(
 		err                error
 		wantStatus         int
 	}{
+		{name: "405 after payload", provider: "claude", stream: true, streamAfterPayload: true, err: &Error{HTTPStatus: http.StatusMethodNotAllowed}, wantStatus: http.StatusMethodNotAllowed},
 		{name: "Cloudflare1010 HTTP", err: signatureErr, wantStatus: http.StatusForbidden},
 		{name: "Cloudflare1010 stream", stream: true, err: signatureErr, wantStatus: http.StatusForbidden},
 		{name: "Cloudflare1010 after payload", stream: true, streamAfterPayload: true, err: signatureErr, wantStatus: http.StatusForbidden},

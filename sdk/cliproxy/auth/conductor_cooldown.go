@@ -852,6 +852,11 @@ func (m *Manager) MarkResult(ctx context.Context, result Result) {
 
 	m.mu.Lock()
 	if auth, ok := m.auths[result.AuthID]; ok && resultMatchesCredential(result, auth) {
+		// Older callers may report only the status. Preserve explicit feedback
+		// and avoid mutating the caller's error when adding the missing scope.
+		if !result.Success && !result.CredentialScope && result.Error != nil && result.Error.Code == "" && nativeMethodNotAllowed(auth, result.Error.HTTPStatus) {
+			result.Error = cloneError(result.Error).MarkRequestScoped()
+		}
 		if modelKey == "" && strings.TrimSpace(result.RouteModel) != "" {
 			if m != nil {
 				modelKey = m.selectionModelKeyForAuth(auth, result.RouteModel)
@@ -1640,6 +1645,37 @@ func statusCodeFromError(err error) int {
 		return sc.StatusCode()
 	}
 	return 0
+}
+
+// A native endpoint rejects the method independently of the credential.
+// Compatible routes can select another backend with different method support.
+func nativeMethodNotAllowed(auth *Auth, status int) bool {
+	if status != http.StatusMethodNotAllowed {
+		return false
+	}
+	switch executorKeyFromAuth(auth) {
+	case "codex", "claude":
+		return true
+	default:
+		return false
+	}
+}
+
+// Keep the upstream body, status and diagnostics available through errors.As.
+type nativeMethodError struct{ error }
+
+func (e nativeMethodError) Unwrap() error       { return e.error }
+func (nativeMethodError) StatusCode() int       { return http.StatusMethodNotAllowed }
+func (nativeMethodError) IsRequestScoped() bool { return true }
+
+func scopeMethodError(auth *Auth, err error) error {
+	if !nativeMethodNotAllowed(auth, statusCodeFromError(err)) || isCredentialScopedError(err) || isRequestScopedError(err) {
+		return err
+	}
+	if failure, ok := errors.AsType[*Error](err); ok && failure != nil && failure.Code == ErrorCodeForceCooldown {
+		return err
+	}
+	return nativeMethodError{err}
 }
 
 func isRequestScopedError(err error) bool {
