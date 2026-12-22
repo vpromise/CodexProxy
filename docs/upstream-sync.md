@@ -10,6 +10,23 @@ Maintain shared inference, protocol handling, local management and the CLI in th
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
 
+## 2026-12-22 follow-up on native HTTP 405 responses
+
+This supersedes the discussion entry for [CPA c59cd6c16](https://github.com/router-for-me/CLIProxyAPI/commit/c59cd6c168269abf13f95f7c49e4dc7a334c65e9) for native Codex and Claude only. The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Six discussion items from that review remain open.
+
+**Partial adaptation.** [36cc5c39fa061f14a261349e0fda3bc2f8fa02d5](https://github.com/vpromise/CodexProxy/commit/36cc5c39fa061f14a261349e0fda3bc2f8fa02d5) on parent `fb0f8ccd1b087985b9f4891fab095bcc6c0211b5` was published and verified on GitHub main. The source push had no workflow runs, checks or statuses. The configured workflows cover PRs and release tags.
+
+- Classify a native method rejection at the selected executor. Return HTTP 405 to the caller and record the failure without additional credential attempts or account and model cooldown. This includes count, stream setup, first and later chunks, and Home dispatch. Preserve the underlying status, error body and diagnostics. Responses WebSocket handling recognizes a scoped 405 without replaying or dropping the pinned credential.
+- Compatible routes can still try another backend. Preserve the existing compact exception, plugin behavior, explicit credential failures and configured stop, continue and forced cooldown actions. When feedback omits the scope code, infer it from the registered native credential without mutating the supplied error. No change to stored credentials, cooldown durations or wire formats.
+
+### Evidence and validation
+
+- Before adaptation, two-credential tests observed fallback on native HTTP, count and stream requests for both providers, unavailable credentials after a stream payload, cooldown for status-only feedback and suppressed WebSocket errors. Focused tests passed five iterations after adaptation. Controls covered named compatible backends, executor identity overrides, plugin routes, forced cooldown, Home dispatch and failure counters.
+- Go 1.27.4 on darwin/arm64 with CGO enabled and workspaces disabled. Tree `4fd1997a337c245fdb5152a0211113d4f014c49d`. SHA-256 of the 1,951-file manifest `481cca2ead38397f2938b05eed656e8bcaaa2304cbe38779868df4d510a34d4d` matched the tested inputs before commit.
+- Formatting, diff checks, `go vet -mod=readonly ./...`, `go build -mod=readonly -trimpath -o <scratch>/public ./cmd/server` and `go test -mod=readonly -p 6 -count=1 -timeout 360s -json ./...` passed. The full suite recorded 10,289 test and subtest passes across 74 packages and 20 packages without tests. An isolated PostgreSQL instance exercised credential saves and replay.
+- `go test -mod=readonly -race -p 4 -count=1 -timeout 480s -json` passed with 5,246 test and subtest passes in `./internal/clienterror ./sdk/cliproxy/auth ./sdk/cliproxy ./sdk/api/handlers ./sdk/api/handlers/openai ./internal/runtime/executor`.
+- No command exclusions. The full run skipped the opt-in TestPoolEgressPublicIPv4 and TestClaudeCodeTLSClientHelloCapture and the 127.0.0.2 subcases of TestPoolEgressHTTPOverridesAllProxyPaths and TestPoolEgressSourceDialer. Three WebSocket transcript allocation tests skipped under race instrumentation ran in the normal build. No live accounts or inference services were used.
+
 ## 2026-12-22 follow-up on Cloudflare signature blocks
 
 This resolves the discussion entry for [CPA 6cbfa06ea](https://github.com/router-for-me/CLIProxyAPI/commit/6cbfa06ea7ea7c9ed689fdc08324a3205090f76e). The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Seven discussion items from that review remain open.
