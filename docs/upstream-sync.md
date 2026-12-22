@@ -10,6 +10,31 @@ Maintain shared inference, protocol handling, local management and the CLI in th
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
 
+## 2026-12-22 follow-up on scheduler token expiry
+
+This resolves the discussion entry for [CPA 4942b80d3](https://github.com/router-for-me/CLIProxyAPI/commit/4942b80d32df93cfc104cd5f6c3b5c4296956472). The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Four discussion items from that review remain open.
+
+**Adapted.** [785b7b355c38ed787d97b39faa5f3a59ec1a0801](https://github.com/vpromise/CodexProxy/commit/785b7b355c38ed787d97b39faa5f3a59ec1a0801) on parent `7e103aa8ee0750fca5658984b509832d4c96e178` was published and verified on GitHub main. The source push had no workflow runs, checks or statuses. The configured workflows cover PRs and release tags.
+
+- Track the earliest ready access-token deadline per provider and model under the existing scheduler lock. Check readiness at the deadline, rebuild the deadline from remaining ready tokens, and keep blocked credential promotion independent. A shortened lifetime takes effect even when priority and ordering stay the same. A renewal or removal can cause one harmless early scan.
+- Reuse existing expiry resolution, cooldown rules, registration ordering and reload behavior. No storage format, refresh protocol or selection policy changes. The expiry regression now advances shard time instead of mutating published snapshots in place. Separate tests cover real refresh and reload paths, stale registrations, earlier JWT expiry, simultaneous expiry, removal, static keys, unknown expiry, cooldown recovery and concurrent replacement.
+
+### Evidence and validation
+
+- The original code allocated on every pre-deadline check. Focused tests passed ten iterations and five race iterations. Benchmark medians below use the same synthetic OAuth fixture before and after the change, with all credentials ready, no deadline due and no network requests. Run `go test -mod=readonly -run '^$' -bench '^BenchmarkSchedulerReadyTokenExpiry$' -benchmem -benchtime=300ms -count=5 ./sdk/cliproxy/auth`.
+
+| Ready credentials | Expiry check before / after (ns) | Single-provider pick before / after (ns) | Pick allocation before / after (bytes) |
+| ---: | ---: | ---: | ---: |
+| 10 | 1,069 / 3.427 | 2,311 / 136.4 | 640 / 0 |
+| 100 | 10,760 / 3.336 | 21,778 / 153.2 | 6,400 / 0 |
+| 1,000 | 136,619 / 3.344 | 275,838 / 162.0 | 64,000 / 0 |
+
+- A separate temporary benchmark with 1,000 synthetic Codex credentials, one registered model and a successful `MarkResult` after each manager pick measured 447,418 to 143,815 ns and 88,512 to 24,696 bytes per iteration (five-run medians). These measurements cover local scheduling only. Scans still occur when due.
+- Go 1.27.4 on darwin/arm64 with CGO enabled and workspaces disabled. Tree `d92d3200ce090afa3e175196e22443c6242a6bab`. SHA-256 of the 1,958-file manifest `4d31ccbc85f1d49c16186c0ee208af65bb13dfbcb8afd35e6610a7bab46c9553` matched the tested inputs before commit.
+- Formatting, diff checks, `go vet -mod=readonly ./...`, `go build -mod=readonly -trimpath -o <scratch>/public ./cmd/server` and `go test -mod=readonly -p 6 -count=1 -timeout 360s -json ./...` passed. The full suite recorded 10,312 test and subtest passes across 74 packages and 20 packages without tests. An isolated PostgreSQL instance exercised credential saves and replay.
+- `go test -mod=readonly -race -p 4 -count=1 -timeout 480s -json` passed with 4,990 test and subtest passes and no skips in `./sdk/cliproxy/auth ./sdk/cliproxy ./internal/watcher ./internal/watcher/synthesizer ./internal/registry ./internal/runtime/executor ./internal/store ./internal/api/handlers/management`.
+- No command exclusions. The full run skipped the opt-in TestPoolEgressPublicIPv4 and TestClaudeCodeTLSClientHelloCapture and the 127.0.0.2 subcases of TestPoolEgressHTTPOverridesAllProxyPaths and TestPoolEgressSourceDialer. No live accounts or inference services were used.
+
 ## 2026-12-22 follow-up on file credential kinds
 
 This supersedes the discussion entry for [CPA 4481f7901](https://github.com/router-for-me/CLIProxyAPI/commit/4481f79016da72643d06e06989b570cef92de95e) for the supported file and plugin paths. The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Five discussion items from that review remain open.
