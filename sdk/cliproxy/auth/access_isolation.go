@@ -76,6 +76,12 @@ func (s *AccessScope) LocalSessionKey(sessionID string) string {
 	return s.caller + ":" + sessionID
 }
 
+// SingleClaudeAccount reports whether a credential rejection covers the
+// entire isolated Claude pool. Never infer pool health from a filtered pick.
+func (s *AccessScope) SingleClaudeAccount() bool {
+	return s.Enabled() && !s.denied && s.provider == "claude" && len(s.members) == 1
+}
+
 func (s *AccessScope) Allows(a *Auth) bool {
 	if s != nil && ValidateConsoleCredential(proxyutil.WithEgress(context.Background(), s.consoleRoute), s.consoleConfig, a) != nil {
 		return false

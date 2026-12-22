@@ -38,6 +38,7 @@ import (
 // ClaudeCodeAPIHandler contains the handlers for Claude API endpoints.
 // It holds a pool of clients to interact with the backend service.
 type ClaudeCodeAPIHandler struct {
+	thinking thinkingCache
 	*handlers.BaseAPIHandler
 }
 
@@ -235,6 +236,7 @@ func (h *ClaudeCodeAPIHandler) handleNonStreamingResponse(c *gin.Context, rawJSO
 	// request id are known. A flushed non-stream keepalive would lock in 200 and
 	// the locally generated fallback request id, so the generic
 	// nonstream-keepalive-interval setting intentionally does not apply here.
+	cliCtx, turn := h.thinkingContext(cliCtx, c, modelName, rawJSON)
 	resp, upstreamHeaders, errMsg := h.ExecuteWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, alt)
 	if errMsg != nil {
 		h.WriteErrorResponse(c, errMsg)
@@ -264,6 +266,9 @@ func (h *ClaudeCodeAPIHandler) handleNonStreamingResponse(c *gin.Context, rawJSO
 	}
 
 	writeClaudeUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
+	if turn != nil {
+		turn.observe(gjson.ParseBytes(resp))
+	}
 	_, _ = c.Writer.Write(resp)
 	cliCancel()
 }
@@ -290,6 +295,7 @@ func (h *ClaudeCodeAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON [
 	// This allows proper cleanup and cancellation of ongoing requests
 	cliCtx, cliCancel := h.GetContextWithCancel(h, c, context.Background())
 
+	cliCtx, turn := h.thinkingContext(cliCtx, c, modelName, rawJSON)
 	dataChan, upstreamHeaders, errChan := h.ExecuteStreamWithAuthManager(cliCtx, h.HandlerType(), modelName, rawJSON, "")
 	setSSEHeaders := func() {
 		c.Header("Content-Type", "text/event-stream")
@@ -341,7 +347,7 @@ func (h *ClaudeCodeAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON [
 			writeClaudeUpstreamHeaders(c.Writer.Header(), upstreamHeaders)
 
 			// Write the first chunk and retain its SSE framing state.
-			var streamState claudeSSEStreamState
+			streamState := claudeSSEStreamState{turn: turn}
 			streamState.trailingNewlines = 2
 			streamState.ObserveChunk(chunk)
 			if len(chunk) > 0 {
@@ -357,6 +363,7 @@ func (h *ClaudeCodeAPIHandler) handleStreamingResponse(c *gin.Context, rawJSON [
 }
 
 type claudeSSEStreamState struct {
+	turn               *thinkingTurn
 	sawErrorEvent      bool
 	sawMessageStop     bool
 	sawBareMessageJSON bool
@@ -438,6 +445,7 @@ func (s *claudeSSEStreamState) observeLine(line []byte) {
 
 func (s *claudeSSEStreamState) observeJSONPayload(payload []byte, hasDataPrefix bool) {
 	root := gjson.ParseBytes(payload)
+	s.turn.observe(root)
 	switch root.Get("type").String() {
 	case "message_stop":
 		s.sawMessageStop = true
@@ -688,6 +696,7 @@ func (h *ClaudeCodeAPIHandler) WriteErrorResponse(c *gin.Context, msg *interface
 		// Copied header metadata is the fallback when no semantic duration exists.
 		clampClaudeThrottleRetryHeaders(c, status)
 	}
+	writeThinkingQuota(c, msg, status)
 	writeClaudeProtocolErrorBody(c, status, h.claudeErrorBodyWithRetryAfter(msg, c.Writer.Header().Get("Retry-After")))
 }
 
