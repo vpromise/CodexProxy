@@ -612,3 +612,42 @@ func TestSelfServiceCredentialsExcludedFromRequestLogs(t *testing.T) {
 		t.Fatal("inference logging changed")
 	}
 }
+
+func TestDeferredLogStreamsAttemptsAndReleasesSpool(t *testing.T) {
+	dir := t.TempDir()
+	r := gin.New()
+	r.Use(RequestLoggingMiddleware(logging.NewFileRequestLogger(false, dir, "", 10)))
+	payload := bytes.Repeat([]byte("z"), int(maxErrorOnlyCapturedRequestBodyBytes)+100)
+	var completed *gin.Context
+	r.POST("/v1/responses", func(c *gin.Context) {
+		completed = c
+		if _, err := io.Copy(io.Discard, c.Request.Body); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.WithValue(t.Context(), "gin", c)
+		for _, body := range []string{"attempt-one", "attempt-two"} {
+			helps.RecordAPIRequest(ctx, &config.Config{}, helps.UpstreamRequestLog{URL: "https://example.invalid", Headers: http.Header{"Authorization": {"Bearer synthetic-private-key"}}, Body: []byte(body)})
+		}
+		// A file logger must not materialize the compatibility builders.
+		raw, _ := c.Get(logging.DeferredAPIRequestContextKey)
+		builders := raw.([]logging.DeferredAPIRequest)
+		for i := range builders {
+			builders[i] = func() []byte { t.Error("byte builder called"); return nil }
+		}
+		c.Status(http.StatusBadRequest)
+	})
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(payload))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(httptest.NewRecorder(), req)
+	if value, _ := completed.Get(logging.DeferredAPIWritersKey); value != nil {
+		t.Fatal("attempts retained")
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("logs %v %v", files, err)
+	}
+	b, err := os.ReadFile(files[0])
+	if err != nil || !bytes.Contains(b, payload) || bytes.Contains(b, []byte("synthetic-private-key")) || bytes.Index(b, []byte("attempt-one")) < 0 || bytes.Index(b, []byte("attempt-one")) >= bytes.Index(b, []byte("attempt-two")) {
+		t.Fatalf("log contents invalid, length=%d err=%v", len(b), err)
+	}
+}

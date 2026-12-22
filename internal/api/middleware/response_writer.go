@@ -294,6 +294,7 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 	if c != nil {
 		// Keep builders available until error logging finishes, then release their bodies.
 		defer c.Set(logging.DeferredAPIRequestContextKey, nil)
+		defer c.Set(logging.DeferredAPIWritersKey, nil)
 	}
 	if w.requestInfo != nil && w.requestInfo.deferredBodyCapture != nil {
 		defer w.requestInfo.deferredBodyCapture.Cleanup()
@@ -403,10 +404,43 @@ func (w *ResponseWriterWrapper) Finalize(c *gin.Context) error {
 	}
 
 	apiRequest := w.extractAPIRequest(c)
-	if forceLog && len(apiRequest) == 0 {
+	var deferred logging.DeferredLogInput
+	if _, ok := w.logger.(*logging.FileRequestLogger); ok && forceLog && c != nil && w.requestInfo != nil {
+		if len(apiRequest) == 0 {
+			raw, _ := c.Get(logging.DeferredAPIWritersKey)
+			writers, _ := raw.([]logging.DeferredAPIWriter)
+			legacy, _ := c.Get(logging.DeferredAPIRequestContextKey)
+			builders, _ := legacy.([]logging.DeferredAPIRequest)
+			if len(writers) == len(builders) {
+				deferred.Attempts = writers
+			}
+		}
+		info := w.requestInfo
+		if capture := info.deferredBodyCapture; capture != nil && len(info.Body) == 0 && len(extractBodyOverride(c, requestBodyOverrideContextKey)) == 0 && capture.source != nil {
+			// Encoded bodies still require the bounded decoder.
+			encoded := false
+			for k, v := range info.Headers {
+				if strings.EqualFold(k, "Content-Encoding") && len(v) > 0 {
+					encoded = true
+					break
+				}
+			}
+			if !encoded && capture.Finish() == nil {
+				if paths := capture.source.Paths(); len(paths) == 1 {
+					deferred.BodyPath = paths[0]
+					deferred.BodyMarker = capture.statusMarker()
+				}
+			}
+		}
+	}
+	if forceLog && len(apiRequest) == 0 && len(deferred.Attempts) == 0 {
 		apiRequest = w.extractDeferredAPIRequest(c)
 	}
-	return w.logRequest(w.extractRequestBody(c), finalStatusCode, w.cloneHeaders(), w.extractResponseBody(c), w.extractWebsocketTimeline(c), websocketTimelineSource, apiRequest, apiRequestSource, w.extractAPIResponse(c), apiResponseSource, w.extractAPIWebsocketTimeline(c), apiWebsocketTimelineSource, w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog)
+	var requestBody []byte
+	if deferred.BodyPath == "" {
+		requestBody = w.extractRequestBody(c)
+	}
+	return w.logRequest(requestBody, finalStatusCode, w.cloneHeaders(), w.extractResponseBody(c), w.extractWebsocketTimeline(c), websocketTimelineSource, apiRequest, apiRequestSource, w.extractAPIResponse(c), apiResponseSource, w.extractAPIWebsocketTimeline(c), apiWebsocketTimelineSource, w.extractAPIResponseTimestamp(c), slicesAPIResponseError, forceLog, deferred)
 }
 
 func (w *ResponseWriterWrapper) cloneHeaders() map[string][]string {
@@ -592,12 +626,34 @@ func extractBodyOverride(c *gin.Context, key string) []byte {
 	return nil
 }
 
-func (w *ResponseWriterWrapper) logRequest(requestBody []byte, statusCode int, headers map[string][]string, body, websocketTimeline []byte, websocketTimelineSource *logging.FileBodySource, apiRequestBody []byte, apiRequestSource *logging.FileBodySource, apiResponseBody []byte, apiResponseSource *logging.FileBodySource, apiWebsocketTimeline []byte, apiWebsocketTimelineSource *logging.FileBodySource, apiResponseTimestamp time.Time, apiResponseErrors []*interfaces.ErrorMessage, forceLog bool) error {
+func (w *ResponseWriterWrapper) logRequest(requestBody []byte, statusCode int, headers map[string][]string, body, websocketTimeline []byte, websocketTimelineSource *logging.FileBodySource, apiRequestBody []byte, apiRequestSource *logging.FileBodySource, apiResponseBody []byte, apiResponseSource *logging.FileBodySource, apiWebsocketTimeline []byte, apiWebsocketTimelineSource *logging.FileBodySource, apiResponseTimestamp time.Time, apiResponseErrors []*interfaces.ErrorMessage, forceLog bool, deferred logging.DeferredLogInput) error {
 	if w.requestInfo == nil {
 		cleanupFileBodySources(websocketTimelineSource, apiRequestSource, apiResponseSource, apiWebsocketTimelineSource)
 		return nil
 	}
 
+	if logger, ok := w.logger.(*logging.FileRequestLogger); ok && (deferred.BodyPath != "" || len(deferred.Attempts) > 0) {
+		return logger.LogDeferredRequest(deferred, w.requestInfo.URL,
+			w.requestInfo.Method,
+			w.requestInfo.Headers,
+			requestBody,
+			statusCode,
+			headers,
+			body,
+			websocketTimeline,
+			websocketTimelineSource,
+			apiRequestBody,
+			apiRequestSource,
+			apiResponseBody,
+			apiResponseSource,
+			apiWebsocketTimeline,
+			apiWebsocketTimelineSource,
+			apiResponseErrors,
+			forceLog,
+			w.requestInfo.RequestID,
+			w.requestInfo.Timestamp,
+			apiResponseTimestamp)
+	}
 	if loggerWithAllSources, ok := w.logger.(interface {
 		LogRequestWithOptionsAndAllSources(string, string, map[string][]string, []byte, int, map[string][]string, []byte, []byte, *logging.FileBodySource, []byte, *logging.FileBodySource, []byte, *logging.FileBodySource, []byte, *logging.FileBodySource, []*interfaces.ErrorMessage, bool, string, time.Time, time.Time) error
 	}); ok {

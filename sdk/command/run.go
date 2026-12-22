@@ -64,6 +64,10 @@ func logStartupErrorf(format string, args ...any) {
 // Run is the process entry point. It uses os.Args and returns the exit status
 // after service shutdown and deferred cleanup. Call it once per process.
 func Run(build Build, extraOptions ...sdkapi.ServerOption) int {
+	// Run preflight before plugin loading, environment bootstrap or store writes.
+	if wantsConfigCheck(os.Args[1:]) {
+		return runConfigCheck(os.Args[1:], build.DefaultConfigPath, os.Stdout)
+	}
 	logging.SetupBaseLogger()
 	buildinfo.Version, buildinfo.Commit, buildinfo.BuildDate = build.Version, build.Commit, build.BuildDate
 	log.SetOutput(os.Stderr)
@@ -85,6 +89,7 @@ func Run(build Build, extraOptions ...sdkapi.ServerOption) int {
 	var localModel bool
 
 	// Define command-line flags for different operation modes.
+	flag.Bool("check-config", false, "Validate the local configuration and exit with a JSON report")
 	flag.BoolVar(&codexLogin, "codex-login", false, "Login to Codex using OAuth")
 	flag.BoolVar(&codexDeviceLogin, "codex-device-login", false, "Login to Codex using device code flow")
 	flag.BoolVar(&claudeLogin, "claude-login", false, "Login to Claude using OAuth")

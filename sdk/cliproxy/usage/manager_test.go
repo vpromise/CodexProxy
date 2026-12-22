@@ -100,3 +100,47 @@ func TestRecordOmittedGenerateIsEnabled(t *testing.T) {
 		t.Fatalf("GenerateEnabled(omitted) = false, want true")
 	}
 }
+
+type blockingUsage struct {
+	started chan struct{}
+	release chan struct{}
+	handled int
+}
+
+func (p *blockingUsage) HandleUsage(context.Context, Record) {
+	p.handled++
+	if p.handled == 1 {
+		close(p.started)
+		<-p.release
+	}
+}
+func TestDoneWaitsForInflightAndQueuedUsage(t *testing.T) {
+	m := NewManager(2)
+	p := &blockingUsage{started: make(chan struct{}), release: make(chan struct{})}
+	m.Register(p)
+	m.Publish(t.Context(), Record{})
+	<-p.started
+	m.Publish(t.Context(), Record{})
+	m.Stop()
+	select {
+	case <-m.Done():
+		t.Fatal("early drain")
+	default:
+	}
+	close(p.release)
+	select {
+	case <-m.Done():
+	case <-time.After(time.Second):
+		t.Fatal("drain stalled")
+	}
+	if p.handled != 2 {
+		t.Fatalf("handled %d", p.handled)
+	}
+	idle := NewManager(0)
+	idle.Stop()
+	select {
+	case <-idle.Done():
+	default:
+		t.Fatal("idle manager not stopped")
+	}
+}

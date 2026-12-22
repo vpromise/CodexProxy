@@ -225,17 +225,44 @@ func preferCodexWebsocketAuths(ctx context.Context, provider string, available [
 // selection policy. Never replay another caller's upstream error body.
 type selectionBlocks struct {
 	total, cooldown, quota, catalog int
+	unauthorized, overload          int
 	earliest                        time.Time
 }
 
 func (b *selectionBlocks) record(auth *Auth, model string, reason blockReason, next, now time.Time) {
 	b.total++
+	isQuota := reason == blockReasonCooldown && quotaCooldownForModel(auth, model, now, next)
+	if auth != nil && (reason == blockReasonOther || reason == blockReasonCooldown && !isQuota) {
+		switch {
+		case auth.SignInBlocksDispatch(now) || !auth.accountUnauthorizedDeadline(now).IsZero():
+			b.unauthorized++
+		case next.After(now):
+			last := auth.LastError
+			if model != "" && len(auth.ModelStates) > 0 {
+				last = nil
+				for key, state := range auth.ModelStates {
+					if state != nil && canonicalModelKey(key) == canonicalModelKey(model) && state.NextRetryAfter.Equal(next) {
+						last = state.LastError
+						break
+					}
+				}
+			}
+			if last != nil {
+				switch last.HTTPStatus {
+				case http.StatusUnauthorized:
+					b.unauthorized++
+				case http.StatusServiceUnavailable, http.StatusBadGateway, http.StatusGatewayTimeout:
+					b.overload++
+				}
+			}
+		}
+	}
 	switch reason {
 	case blockReasonCatalog:
 		b.catalog++
 	case blockReasonCooldown:
 		b.cooldown++
-		if quotaCooldownForModel(auth, model, now, next) {
+		if isQuota {
 			b.quota++
 		}
 		if !next.IsZero() && (b.earliest.IsZero() || next.Before(b.earliest)) {
@@ -259,7 +286,24 @@ func (b selectionBlocks) unavailableError(provider, model string, now time.Time)
 		err.quotaLimited = b.quota == b.cooldown
 		return err
 	}
-	return &Error{Code: "auth_unavailable", Message: "no auth available"}
+	msg := "no auth available"
+	// Only aggregate candidates admitted by the existing selection predicate.
+	// Never project credential identifiers or upstream error text.
+	var parts []string
+	for _, c := range []struct {
+		name string
+		n    int
+	}{
+		{"temporary overload", b.overload}, {"quota cooldown", b.quota}, {"unauthorized", b.unauthorized}, {"catalog", b.catalog}, {"other", b.total - b.overload - b.quota - b.unauthorized - b.catalog},
+	} {
+		if c.n > 0 {
+			parts = append(parts, fmt.Sprintf("%s (%d)", c.name, c.n))
+		}
+	}
+	if len(parts) > 1 {
+		msg += " (blocked: " + strings.Join(parts, ", ") + ")"
+	}
+	return &Error{Code: "auth_unavailable", Message: msg}
 }
 
 func getAvailableAuths(auths []*Auth, provider, model string, now time.Time) ([]*Auth, error) {

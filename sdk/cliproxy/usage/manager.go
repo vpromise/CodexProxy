@@ -224,6 +224,7 @@ type Manager struct {
 	once     sync.Once
 	stopOnce sync.Once
 	stopCh   chan struct{}
+	done     chan struct{}
 
 	mu     sync.Mutex
 	cond   *sync.Cond
@@ -240,6 +241,7 @@ func NewManager(buffer int) *Manager {
 	m := &Manager{
 		queue:  make([]queueItem, 0, max(buffer, 0)),
 		stopCh: make(chan struct{}),
+		done:   make(chan struct{}),
 	}
 	m.cond = sync.NewCond(&m.mu)
 	return m
@@ -276,6 +278,8 @@ func (m *Manager) Stop() {
 		m.mu.Lock()
 		m.closed = true
 		m.mu.Unlock()
+		// Stop before Start owns completion if no worker was launched.
+		m.once.Do(func() { close(m.done) })
 		close(m.stopCh)
 		m.cond.Broadcast()
 	})
@@ -334,7 +338,18 @@ func (m *Manager) Publish(ctx context.Context, record Record) {
 	m.cond.Signal()
 }
 
+// Done closes after all accepted records have been dispatched.
+func (m *Manager) Done() <-chan struct{} {
+	if m == nil || m.done == nil {
+		ch := make(chan struct{})
+		close(ch)
+		return ch
+	}
+	return m.done
+}
+
 func (m *Manager) run() {
+	defer close(m.done)
 	for {
 		m.mu.Lock()
 		for !m.closed && len(m.queue) == 0 {

@@ -372,3 +372,47 @@ func (h *Host) callResponseTranslator(ctx context.Context, record capabilityReco
 	}
 	return bytes.Clone(resp.Body), true
 }
+
+// Check the immutable snapshot without cloning records or the caller's body.
+// Execution rechecks the current generation and fuse state on every call.
+func (h *Host) hasActiveCapability(match func(pluginapi.Capabilities) bool) bool {
+	if h == nil {
+		return false
+	}
+	for _, record := range h.Snapshot().records {
+		if match(record.plugin.Capabilities) && h.recordCurrent(record) && !h.isPluginFused(record.id) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Host) HasActiveRequestNormalizer() bool {
+	return h.hasActiveCapability(func(caps pluginapi.Capabilities) bool {
+		return caps.RequestNormalizer != nil
+	})
+}
+
+func (h *Host) HasActiveRequestTranslator() bool {
+	return h.hasActiveCapability(func(caps pluginapi.Capabilities) bool {
+		return caps.RequestTranslator != nil
+	})
+}
+
+func (h *Host) HasActiveResponseBeforeNormalizer() bool {
+	return h.hasActiveCapability(func(caps pluginapi.Capabilities) bool {
+		return caps.ResponseBeforeTranslator != nil
+	})
+}
+
+func (h *Host) HasActiveResponseTranslator() bool {
+	return h.hasActiveCapability(func(caps pluginapi.Capabilities) bool {
+		return caps.ResponseTranslator != nil
+	})
+}
+
+func (h *Host) HasActiveResponseAfterNormalizer() bool {
+	return h.hasActiveCapability(func(caps pluginapi.Capabilities) bool {
+		return caps.ResponseAfterTranslator != nil
+	})
+}

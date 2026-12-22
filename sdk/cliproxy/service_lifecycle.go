@@ -50,7 +50,8 @@ func (s *Service) Run(ctx context.Context) error {
 		s.homeMu.Unlock()
 	}()
 
-	usage.StartDefault(ctx)
+	// Keep accepting records until the HTTP server has drained.
+	usage.StartDefault(context.Background())
 	homeEnabled := s.cfg != nil && s.cfg.Home.Enabled
 	if homeEnabled {
 		forceHomeRuntimeConfig(s.cfg)
@@ -303,6 +304,13 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			}
 		}
 
+		// Local usage plugins dispatch synchronously on the queue worker.
+		if errDrain := drainUsage(ctx, usage.DefaultManager()); errDrain != nil {
+			log.WithError(errDrain).Warn("usage queue did not drain before shutdown")
+			if shutdownErr == nil {
+				shutdownErr = errDrain
+			}
+		}
 		if s.pluginHost != nil {
 			sdktranslator.SetPluginHooks(nil)
 			sdkAuth.RegisterPluginAuthParser(nil)
@@ -321,7 +329,6 @@ func (s *Service) Shutdown(ctx context.Context) error {
 			}
 		}
 
-		usage.StopDefault()
 	})
 	return shutdownErr
 }
@@ -345,4 +352,21 @@ func (s *Service) ensureAuthDir() error {
 		return fmt.Errorf("cliproxy: failed to secure auth directory %s: %w", s.cfg.AuthDir, errChmod)
 	}
 	return nil
+}
+
+func drainUsage(ctx context.Context, m *usage.Manager) error {
+	m.Stop()
+	select {
+	case <-m.Done():
+		return nil
+	default:
+	}
+	drainCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	select {
+	case <-m.Done():
+		return nil
+	case <-drainCtx.Done():
+		return drainCtx.Err()
+	}
 }

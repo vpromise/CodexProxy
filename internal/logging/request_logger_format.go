@@ -24,7 +24,7 @@ func (l *FileRequestLogger) writeNonStreamingLog(
 	url, method string,
 	requestHeaders map[string][]string,
 	requestBody []byte,
-	requestBodyPath string,
+	deferred DeferredLogInput,
 	websocketTimeline []byte,
 	websocketTimelineSource *FileBodySource,
 	apiRequest []byte,
@@ -46,8 +46,12 @@ func (l *FileRequestLogger) writeNonStreamingLog(
 	}
 	isWebsocketTranscript := hasSectionPayload(websocketTimeline) || hasFileBodySourcePayload(websocketTimelineSource)
 	downstreamTransport := inferDownstreamTransport(requestHeaders, websocketTimeline, websocketTimelineSource)
-	upstreamTransport := inferUpstreamTransport(apiRequest, apiRequestSource, apiResponse, apiResponseSource, apiWebsocketTimeline, apiWebsocketTimelineSource, apiResponseErrors)
-	if errWrite := writeRequestInfoWithBody(w, url, method, requestHeaders, requestBody, requestBodyPath, requestTimestamp, downstreamTransport, upstreamTransport, !isWebsocketTranscript); errWrite != nil {
+	transportHint := apiRequest
+	if len(deferred.Attempts) > 0 {
+		transportHint = []byte("http")
+	}
+	upstreamTransport := inferUpstreamTransport(transportHint, apiRequestSource, apiResponse, apiResponseSource, apiWebsocketTimeline, apiWebsocketTimelineSource, apiResponseErrors)
+	if errWrite := writeRequestInfoWithBody(w, url, method, requestHeaders, requestBody, deferred.BodyPath, requestTimestamp, downstreamTransport, upstreamTransport, !isWebsocketTranscript, deferred.BodyMarker); errWrite != nil {
 		return errWrite
 	}
 	if errWrite := writeAPISectionWithSource(w, "=== WEBSOCKET TIMELINE ===\n", "=== WEBSOCKET TIMELINE", websocketTimeline, websocketTimelineSource, time.Time{}); errWrite != nil {
@@ -55,6 +59,11 @@ func (l *FileRequestLogger) writeNonStreamingLog(
 	}
 	if errWrite := writeAPISectionWithSource(w, "=== API WEBSOCKET TIMELINE ===\n", "=== API WEBSOCKET TIMELINE", apiWebsocketTimeline, apiWebsocketTimelineSource, time.Time{}); errWrite != nil {
 		return errWrite
+	}
+	for _, attempt := range deferred.Attempts {
+		if errWrite := attempt(w); errWrite != nil {
+			return errWrite
+		}
 	}
 	if errWrite := writePreformattedAPISectionWithSource(w, "=== API REQUEST ===\n", "=== API REQUEST", apiRequest, apiRequestSource, time.Time{}); errWrite != nil {
 		return errWrite
@@ -84,6 +93,7 @@ func writeRequestInfoWithBody(
 	downstreamTransport string,
 	upstreamTransport string,
 	includeBody bool,
+	markers ...string,
 ) error {
 	if _, errWrite := io.WriteString(w, "=== REQUEST INFO ===\n"); errWrite != nil {
 		return errWrite
@@ -159,6 +169,17 @@ func writeRequestInfoWithBody(
 		return errWrite
 	} else if len(body) > 0 {
 		bodyTrailingNewlines = countTrailingNewlinesBytes(body)
+	}
+	if len(markers) > 0 && markers[0] != "" {
+		if bodyTrailingNewlines == 0 {
+			if _, err := io.WriteString(w, "\n"); err != nil {
+				return err
+			}
+		}
+		if _, err := io.WriteString(w, markers[0]); err != nil {
+			return err
+		}
+		bodyTrailingNewlines = countTrailingNewlinesBytes([]byte(markers[0]))
 	}
 	if errWrite := writeSectionSpacing(w, bodyTrailingNewlines); errWrite != nil {
 		return errWrite

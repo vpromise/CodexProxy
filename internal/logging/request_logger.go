@@ -5,6 +5,7 @@ package logging
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 const (
 	WebsocketTimelineSourceContextKey    = "WEBSOCKET_TIMELINE_SOURCE"
 	APIRequestSourceContextKey           = "API_REQUEST_SOURCE"
+	DeferredAPIWritersKey                = "DEFERRED_API_WRITERS"
 	DeferredAPIRequestContextKey         = "DEFERRED_API_REQUEST"
 	APIResponseSourceContextKey          = "API_RESPONSE_SOURCE"
 	APIResponseCapturedContextKey        = "API_RESPONSE_CAPTURED"
@@ -22,6 +24,16 @@ const (
 
 // DeferredAPIRequest builds an upstream request log only when an error log needs it.
 type DeferredAPIRequest func() []byte
+
+// DeferredAPIWriter streams an already captured attempt without copying its body again.
+type DeferredAPIWriter func(io.Writer) error
+
+// DeferredLogInput belongs to one finalization. The caller owns the spool file.
+type DeferredLogInput struct {
+	BodyPath   string
+	BodyMarker string
+	Attempts   []DeferredAPIWriter
+}
 
 // RequestLogger defines the interface for logging HTTP requests and responses.
 // It provides methods for logging both regular and streaming HTTP request/response cycles.

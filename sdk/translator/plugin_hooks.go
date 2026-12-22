@@ -10,3 +10,16 @@ type PluginHooks interface {
 	TranslateResponse(ctx context.Context, from, to Format, model string, originalRequestRawJSON, requestRawJSON, body []byte, stream bool) ([]byte, bool)
 	NormalizeResponseAfter(ctx context.Context, from, to Format, model string, originalRequestRawJSON, requestRawJSON, body []byte, stream bool) []byte
 }
+
+// OptionalRequestPluginHooks lets hosts skip inactive request stages.
+type OptionalRequestPluginHooks interface {
+	HasActiveRequestNormalizer() bool
+	HasActiveRequestTranslator() bool
+}
+
+// OptionalResponsePluginHooks lets hosts skip inactive response stages.
+type OptionalResponsePluginHooks interface {
+	HasActiveResponseBeforeNormalizer() bool
+	HasActiveResponseTranslator() bool
+	HasActiveResponseAfterNormalizer() bool
+}

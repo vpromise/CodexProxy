@@ -417,3 +417,35 @@ func TestPluginNormalizersChainAfterNative(t *testing.T) {
 		t.Fatalf("plugin translators should not run when native transformers exist, calls=%v", hooks.calls)
 	}
 }
+
+type selectiveHooks struct {
+	fakePluginHooks
+	active bool
+}
+
+func (h *selectiveHooks) HasActiveRequestNormalizer() bool        { return h.active }
+func (h *selectiveHooks) HasActiveRequestTranslator() bool        { return h.active }
+func (h *selectiveHooks) HasActiveResponseBeforeNormalizer() bool { return h.active }
+func (h *selectiveHooks) HasActiveResponseTranslator() bool       { return h.active }
+func (h *selectiveHooks) HasActiveResponseAfterNormalizer() bool  { return h.active }
+
+func TestInactiveTranslationStagesAndReload(t *testing.T) {
+	r := NewRegistry()
+	h := &selectiveHooks{}
+	r.SetPluginHooks(h)
+	for _, active := range []bool{false, true, false} {
+		h.active = active
+		h.calls = nil
+		b := []byte(`{"model":"x"}`)
+		r.TranslateRequest(FormatClaude, FormatCodex, "x", b, false)
+		r.TranslateStream(t.Context(), FormatClaude, FormatCodex, "x", nil, nil, b, nil)
+		r.TranslateNonStream(t.Context(), FormatClaude, FormatCodex, "x", nil, nil, b, nil)
+		want := 0
+		if active {
+			want = 8
+		}
+		if len(h.calls) != want {
+			t.Fatalf("active=%v calls=%v", active, h.calls)
+		}
+	}
+}

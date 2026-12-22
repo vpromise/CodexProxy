@@ -93,7 +93,7 @@ func (r *Registry) TranslateRequestChecked(from, to Format, model string, rawJSO
 		var errTranslate error
 		body, errTranslate = fn(model, body, stream)
 		body = thinking.ApplySummaryConfigForModel(body, to.String(), model, summaryConfig)
-		if hooks != nil {
+		if hasActiveRequestNormalizer(hooks) {
 			// Request normalizers run after native translation and own the final
 			// provider payload, including any summary field they remove.
 			body = hooks.NormalizeRequest(context.Background(), from, to, model, body, stream)
@@ -111,16 +111,16 @@ func (r *Registry) TranslateRequestChecked(from, to Format, model string, rawJSO
 			body = updated
 		}
 	}
-	if hooks == nil {
-		// No translation occurred. Preserve the documented fallback shape instead
-		// of mixing target-protocol summary fields into the source payload.
-		return body, nil
-	}
 
 	// Plugin request normalizers canonicalize the source before a plugin request
 	// translator gets a chance to handle a missing native route. Extract summary
 	// intent from that normalized source so a normalizer can remove or rewrite it.
-	body = hooks.NormalizeRequest(context.Background(), from, to, model, body, stream)
+	if hasActiveRequestNormalizer(hooks) {
+		body = hooks.NormalizeRequest(context.Background(), from, to, model, body, stream)
+	}
+	if !hasActiveRequestTranslator(hooks) {
+		return body, nil
+	}
 	summaryConfig := thinking.ExtractSummaryConfig(body, from.String())
 	if translated, ok := hooks.TranslateRequest(context.Background(), from, to, model, body, stream); ok {
 		body = thinking.ApplySummaryConfigForModel(translated, to.String(), model, summaryConfig)
@@ -191,7 +191,7 @@ func (r *Registry) TranslateStream(ctx context.Context, from, to Format, model s
 	r.mu.RUnlock()
 
 	body := rawJSON
-	if hooks != nil {
+	if hasActiveResponseBeforeNormalizer(hooks) {
 		body = hooks.NormalizeResponseBefore(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, body, true)
 	}
 
@@ -200,7 +200,7 @@ func (r *Registry) TranslateStream(ctx context.Context, from, to Format, model s
 	if stream != nil {
 		usedNativeTransform = true
 		outputs = stream(ctx, model, originalRequestRawJSON, requestRawJSON, body, param)
-	} else if hooks != nil {
+	} else if hasActiveResponseTranslator(hooks) {
 		if translated, ok := hooks.TranslateResponse(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, body, true); ok {
 			outputs = [][]byte{translated}
 		}
@@ -208,7 +208,7 @@ func (r *Registry) TranslateStream(ctx context.Context, from, to Format, model s
 	if outputs == nil && !usedNativeTransform {
 		outputs = [][]byte{body}
 	}
-	if hooks != nil {
+	if hasActiveResponseAfterNormalizer(hooks) {
 		for i, output := range outputs {
 			outputs[i] = hooks.NormalizeResponseAfter(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, output, true)
 		}
@@ -227,17 +227,17 @@ func (r *Registry) TranslateNonStream(ctx context.Context, from, to Format, mode
 	r.mu.RUnlock()
 
 	body := rawJSON
-	if hooks != nil {
+	if hasActiveResponseBeforeNormalizer(hooks) {
 		body = hooks.NormalizeResponseBefore(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, body, false)
 	}
 	if fn.NonStream != nil {
 		body = fn.NonStream(ctx, model, originalRequestRawJSON, requestRawJSON, body, param)
-	} else if hooks != nil {
+	} else if hasActiveResponseTranslator(hooks) {
 		if translated, ok := hooks.TranslateResponse(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, body, false); ok {
 			body = translated
 		}
 	}
-	if hooks != nil {
+	if hasActiveResponseAfterNormalizer(hooks) {
 		body = hooks.NormalizeResponseAfter(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, body, false)
 	}
 	return body
@@ -337,4 +337,54 @@ func hasAnyResponseTransform(fn ResponseTransform) bool {
 // TranslateRequestChecked uses the default registry without losing request errors.
 func TranslateRequestChecked(from, to Format, model string, body []byte, stream bool) ([]byte, error) {
 	return defaultRegistry.TranslateRequestChecked(from, to, model, body, stream)
+}
+
+func hasActiveRequestNormalizer(hooks PluginHooks) bool {
+	if hooks == nil {
+		return false
+	}
+	if opt, ok := hooks.(OptionalRequestPluginHooks); ok {
+		return opt.HasActiveRequestNormalizer()
+	}
+	return true
+}
+
+func hasActiveRequestTranslator(hooks PluginHooks) bool {
+	if hooks == nil {
+		return false
+	}
+	if opt, ok := hooks.(OptionalRequestPluginHooks); ok {
+		return opt.HasActiveRequestTranslator()
+	}
+	return true
+}
+
+func hasActiveResponseBeforeNormalizer(hooks PluginHooks) bool {
+	if hooks == nil {
+		return false
+	}
+	if opt, ok := hooks.(OptionalResponsePluginHooks); ok {
+		return opt.HasActiveResponseBeforeNormalizer()
+	}
+	return true
+}
+
+func hasActiveResponseTranslator(hooks PluginHooks) bool {
+	if hooks == nil {
+		return false
+	}
+	if opt, ok := hooks.(OptionalResponsePluginHooks); ok {
+		return opt.HasActiveResponseTranslator()
+	}
+	return true
+}
+
+func hasActiveResponseAfterNormalizer(hooks PluginHooks) bool {
+	if hooks == nil {
+		return false
+	}
+	if opt, ok := hooks.(OptionalResponsePluginHooks); ok {
+		return opt.HasActiveResponseAfterNormalizer()
+	}
+	return true
 }

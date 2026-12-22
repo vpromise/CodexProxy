@@ -3388,3 +3388,14 @@ func TestCodexAutoExecutorWebsocketPermissionKeepsDownstreamHTTP(t *testing.T) {
 		t.Fatalf("missing streamed response or duplicate requests, hits=%d", hits.Load())
 	}
 }
+
+func TestCanonicalWebsocketFrameReusesBody(t *testing.T) {
+	b := []byte(`{"type":"response.create","input":[]}`)
+	if out := buildCodexWebsocketRequestBody(b); &out[0] != &b[0] {
+		t.Fatal("canonical frame copied")
+	}
+	dirty := []byte(`{"type":"response.create","input":[{"type":"message","id":"bad+id"}]}`)
+	if out := buildCodexWebsocketRequestBody(dirty); gjson.GetBytes(out, "input.0.id").String() == "bad+id" {
+		t.Fatal("ID not sanitized")
+	}
+}

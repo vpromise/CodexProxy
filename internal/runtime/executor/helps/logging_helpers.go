@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -151,18 +152,37 @@ func deferAPIRequest(ginCtx *gin.Context, info UpstreamRequestLog) {
 	bodyEmpty := len(info.Body) == 0
 	bodyTruncated := captureLength < len(info.Body)
 	ginCtx.Set(deferredAPIRequestBytesKey, bytesUsed+captureLength)
-	requests = append(requests, func() []byte {
-		builder := newAPIRequestLogBuilder(index, capturedInfo, capturedAt)
+	capturedInfo.Headers = info.Headers.Clone()
+	render := func(w io.Writer) error {
+		header := newAPIRequestLogBuilder(index, capturedInfo, capturedAt).String()
+		if _, err := io.WriteString(w, header); err != nil {
+			return err
+		}
 		if bodyEmpty {
-			builder.WriteString("<empty>")
+			if _, err := io.WriteString(w, "<empty>"); err != nil {
+				return err
+			}
 		} else {
-			builder.Write(capturedInfo.Body)
+			if _, err := w.Write(capturedInfo.Body); err != nil {
+				return err
+			}
 			if bodyTruncated {
-				builder.WriteString(fmt.Sprintf("\n[API REQUEST BODY TRUNCATED: captured first %d bytes]", captureLength))
+				if _, err := fmt.Fprintf(w, "\n[API REQUEST BODY TRUNCATED: captured first %d bytes]", captureLength); err != nil {
+					return err
+				}
 			}
 		}
-		builder.WriteString("\n\n")
-		return []byte(builder.String())
+		_, err := io.WriteString(w, "\n\n")
+		return err
+	}
+	raw, _ := ginCtx.Get(logging.DeferredAPIWritersKey)
+	writers, _ := raw.([]logging.DeferredAPIWriter)
+	ginCtx.Set(logging.DeferredAPIWritersKey, append(writers, render))
+	// Keep the legacy byte builder for third-party loggers. Both closures share one snapshot.
+	requests = append(requests, func() []byte {
+		var buf bytes.Buffer
+		_ = render(&buf)
+		return buf.Bytes()
 	})
 	ginCtx.Set(logging.DeferredAPIRequestContextKey, requests)
 }

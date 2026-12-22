@@ -30,7 +30,15 @@ func LoadConfig(configFile string) (*Config, error) {
 // If optional is true and the file is missing, it returns an empty Config.
 // If optional is true and the file is empty or invalid, it returns an empty Config.
 func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
-	// Read the entire configuration file into memory.
+	return loadConfig(configFile, optional, true)
+}
+
+// LoadConfigReadOnly uses the startup parser without persisting a management key.
+func LoadConfigReadOnly(configFile string) (*Config, error) {
+	return loadConfig(configFile, false, false)
+}
+
+func loadConfig(configFile string, optional, persist bool) (*Config, error) {
 	data, err := os.ReadFile(configFile)
 	if err != nil {
 		if optional {
@@ -45,6 +53,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 	}
 
 	// In cloud deploy mode (optional=true), if file is empty or contains only whitespace, return empty config.
+	if !persist && len(bytes.TrimSpace(data)) == 0 {
+		return nil, errors.New("empty configuration")
+	}
 	if optional && len(bytes.TrimSpace(data)) == 0 {
 		cfg := &Config{CredentialInFlight: DefaultCredentialInFlightConfig()}
 		cfg.NormalizePluginsConfig()
@@ -119,7 +130,9 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 		// Persist the hashed value back to the config file to avoid re-hashing on next startup.
 		// Preserve YAML comments and ordering; update only the nested key.
-		_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+		if persist {
+			_ = SaveConfigPreserveCommentsUpdateNestedScalar(configFile, []string{"remote-management", "secret-key"}, hashed)
+		}
 	}
 
 	cfg.Pprof.Addr = strings.TrimSpace(cfg.Pprof.Addr)
@@ -183,4 +196,18 @@ func LoadConfigOptional(configFile string, optional bool) (*Config, error) {
 
 	// Return the populated configuration struct.
 	return &cfg, nil
+}
+
+// NormalizeRoutingStrategy reports known spellings and preserves the runtime fallback.
+func NormalizeRoutingStrategy(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "weighted-round-robin", "weightedroundrobin", "wrr":
+		return "weighted-round-robin", true
+	case "fill-first", "fillfirst", "ff":
+		return "fill-first", true
+	case "", "round-robin", "roundrobin", "rr":
+		return "round-robin", true
+	default:
+		return "round-robin", false
+	}
 }
