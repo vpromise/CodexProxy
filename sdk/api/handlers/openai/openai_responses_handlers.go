@@ -1010,8 +1010,13 @@ func sanitizeResponsesStreamEventName(eventName string) string {
 
 func responsesStreamErrorText(errMsg *interfaces.ErrorMessage, status int) string {
 	text := http.StatusText(status)
-	if errMsg != nil && errMsg.Error != nil && strings.TrimSpace(errMsg.Error.Error()) != "" {
-		text = strings.TrimSpace(errMsg.Error.Error())
+	if errMsg != nil && errMsg.Error != nil {
+		if signature := handlers.CloudflareSignatureBlockMessage(status, errMsg.Error); signature != "" {
+			return signature
+		}
+		if message := strings.TrimSpace(errMsg.Error.Error()); message != "" {
+			text = message
+		}
 	}
 	if !json.Valid([]byte(text)) {
 		return truncateResponsesStreamErrorText(redactResponsesStreamErrorText(text), responsesStreamErrorMessageLimit)

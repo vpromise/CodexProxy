@@ -77,6 +77,22 @@ func enrichAuthSelectionError(err error, providers []string, model string) error
 	}
 }
 
+// CloudflareSignatureBlockMessage recovers the plain 1010 message across
+// transport and auth wrappers without exposing their diagnostic prefixes.
+func CloudflareSignatureBlockMessage(status int, err error) string {
+	if status != http.StatusForbidden || err == nil {
+		return ""
+	}
+	var authErr *coreauth.Error
+	if errors.As(err, &authErr) && authErr != nil {
+		err = errors.New(authErr.Message)
+	}
+	if clienterror.IsCloudflareSignatureBlock(status, err) {
+		return clienterror.CloudflareSignatureBlockText
+	}
+	return ""
+}
+
 // WriteErrorResponse writes an error message to the response writer using the HTTP status embedded in the message.
 func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.ErrorMessage) {
 	status := http.StatusInternalServerError
@@ -101,7 +117,9 @@ func (h *BaseAPIHandler) WriteErrorResponse(c *gin.Context, msg *interfaces.Erro
 	writeDownstreamRetryAfter(c, status, msg)
 	errText := http.StatusText(status)
 	if msg != nil && msg.Error != nil {
-		if v := strings.TrimSpace(msg.Error.Error()); v != "" {
+		if signature := CloudflareSignatureBlockMessage(status, msg.Error); signature != "" {
+			errText = signature
+		} else if v := strings.TrimSpace(msg.Error.Error()); v != "" {
 			errText = v
 		}
 	}

@@ -5688,3 +5688,23 @@ func TestNormalizeSubsequentRequestAssistantInputTriggersTranscriptReplacement(t
 		t.Fatalf("input[0].id = %q, want %q", input[0].Get("id").String(), "msg-3")
 	}
 }
+
+func TestCloudflare1010ResponsesWebsocket(t *testing.T) {
+	for _, err := range []error{errors.New("error code: 1010"), &coreauth.Error{HTTPStatus: 403, Code: coreauth.ErrorCodeRequestScoped, Message: "error code: 1010"}} {
+		msg := &interfaces.ErrorMessage{StatusCode: 403, Error: err}
+		if !shouldExposeResponsesUpstreamError(msg) || shouldReleaseResponsesWebsocketPinnedAuth(msg) || shouldReplayResponsesWebsocketPinnedAuthFailure(msg) {
+			t.Errorf("unexpected routing for %v", err)
+		}
+		body, buildErr := buildResponsesWebsocketErrorPayload(msg)
+		if buildErr != nil || gjson.GetBytes(body, "status").Int() != 403 || gjson.GetBytes(body, "error.code").String() != "unauthorized_client" {
+			t.Errorf("payload %s, error %v", body, buildErr)
+		}
+		if text := responsesStreamErrorText(msg, 403); text != "error code: 1010" {
+			t.Errorf("stream error text = %q", text)
+		}
+	}
+	ordinary := &interfaces.ErrorMessage{StatusCode: 403, Error: errors.New("forbidden")}
+	if shouldExposeResponsesUpstreamError(ordinary) || !shouldReleaseResponsesWebsocketPinnedAuth(ordinary) {
+		t.Fatal("ordinary 403 must still release the pinned credential")
+	}
+}

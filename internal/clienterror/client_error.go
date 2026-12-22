@@ -92,7 +92,7 @@ func IsRequestFault(status int, err error) bool {
 	if status == http.StatusUnauthorized && hasAuthenticationErrorBody(err) {
 		return false
 	}
-	if IsClaudeThreadNotFound(status, err) {
+	if IsCloudflareSignatureBlock(status, err) || IsClaudeThreadNotFound(status, err) {
 		return true
 	}
 	if hasRequestFaultBody(err) {
@@ -110,6 +110,30 @@ func IsRequestFault(status int, err error) bool {
 	default:
 		return false
 	}
+}
+
+// CloudflareSignatureBlockText is the complete plain-text signature rejection.
+const CloudflareSignatureBlockText = "error code: 1010"
+
+// IsCloudflareSignatureBlock identifies a rejection of the client signature.
+// A different credential cannot fix the headers of this request.
+func IsCloudflareSignatureBlock(status int, err error) bool {
+	if status <= 0 {
+		status = HTTPStatusFromError(err)
+	}
+	return status == http.StatusForbidden && err != nil && IsCloudflareSignatureBlockText(string(ErrorResponseBody(err)))
+}
+
+// IsCloudflareSignatureBlockText accepts only the plain-text 1010 response,
+// optionally wrapped by the Responses stream termination diagnostic.
+func IsCloudflareSignatureBlockText(text string) bool {
+	text = strings.TrimSpace(text)
+	if rest, ok := strings.CutPrefix(text, "responses stream terminated after "); ok {
+		if event, body, found := strings.Cut(rest, ": "); found && event != "" && !strings.ContainsAny(event, " \r\n\t") {
+			text = strings.TrimSpace(body)
+		}
+	}
+	return strings.EqualFold(text, CloudflareSignatureBlockText)
 }
 
 // IsItemNotPersisted matches the upstream 404 raised when a request references a

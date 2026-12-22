@@ -1197,3 +1197,36 @@ func TestExecuteStreamWithAuthManager_AllowsSplitOpenAIResponsesSSEEventLines(t 
 		t.Fatalf("unexpected second chunk.\nGot:  %q\nWant: %q", got[1], expectedData)
 	}
 }
+
+func TestCloudflare1010AfterFilteredBootstrap(t *testing.T) {
+	for _, tc := range []struct {
+		message  string
+		attempts int
+	}{
+		{"error code: 1010", 1}, {"forbidden", 2},
+	} {
+		t.Run(tc.message, func(t *testing.T) {
+			executor := &bootstrapStreamExecutor{stream: func(_ context.Context, _ int) (*coreexecutor.StreamResult, error) {
+				chunks := make(chan coreexecutor.StreamChunk, 2)
+				chunks <- coreexecutor.StreamChunk{Payload: []byte("drop")}
+				chunks <- coreexecutor.StreamChunk{Err: &coreauth.Error{HTTPStatus: http.StatusForbidden, Message: tc.message}}
+				close(chunks)
+				return &coreexecutor.StreamResult{Chunks: chunks}, nil
+			}}
+			handler, _ := registerBootstrapExecutor(t, executor)
+			handler.SetPluginHost(&handlerInterceptorTestHost{interceptStreamChunk: func(_ context.Context, req pluginapi.StreamChunkInterceptRequest) pluginapi.StreamChunkInterceptResponse {
+				return pluginapi.StreamChunkInterceptResponse{DropChunk: string(req.Body) == "drop"}
+			}})
+			data, _, errs := handler.ExecuteStreamWithAuthManager(context.Background(), "openai", "bootstrap-model", []byte(`{"model":"bootstrap-model"}`), "")
+			for chunk := range data {
+				t.Errorf("unexpected payload %q", chunk)
+			}
+			if msg := <-errs; msg == nil || msg.StatusCode != http.StatusForbidden {
+				t.Fatalf("expected 403, got %+v", msg)
+			}
+			if got := executor.Calls(); got != tc.attempts {
+				t.Fatalf("stream attempts = %d, want %d", got, tc.attempts)
+			}
+		})
+	}
+}

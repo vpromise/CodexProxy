@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+
+	"github.com/router-for-me/CLIProxyAPI/v7/internal/clienterror"
 )
 
 type openAIResponsesStreamErrorChunk struct {
@@ -26,12 +28,19 @@ type openAIResponsesStreamFailedResponse struct {
 	Error  map[string]any `json:"error"`
 }
 
-func openAIResponsesStreamErrorCode(status int) string {
+func forbiddenErrorCode(text string) string {
+	if clienterror.IsCloudflareSignatureBlockText(text) {
+		return "unauthorized_client"
+	}
+	return "insufficient_quota"
+}
+
+func openAIResponsesStreamErrorCode(status int, errText string) string {
 	switch status {
 	case http.StatusUnauthorized:
 		return "invalid_api_key"
 	case http.StatusForbidden:
-		return "insufficient_quota"
+		return forbiddenErrorCode(errText)
 	case http.StatusTooManyRequests:
 		return "rate_limit_exceeded"
 	case http.StatusNotFound:
@@ -67,7 +76,7 @@ func BuildOpenAIResponsesStreamErrorChunk(status int, errText string, sequenceNu
 		message = http.StatusText(status)
 	}
 
-	code := openAIResponsesStreamErrorCode(status)
+	code := openAIResponsesStreamErrorCode(status, errText)
 
 	payload := decodeOpenAIResponsesErrorPayload(errText)
 	if payload != nil {
@@ -202,7 +211,7 @@ func BuildOpenAIResponsesStreamFailedChunk(status int, errText string, sequenceN
 	legacyChunk := BuildOpenAIResponsesStreamErrorChunk(status, errText, sequenceNumber)
 	var legacyPayload openAIResponsesStreamErrorChunk
 	if errUnmarshal := json.Unmarshal(legacyChunk, &legacyPayload); errUnmarshal != nil {
-		legacyPayload.Code = openAIResponsesStreamErrorCode(status)
+		legacyPayload.Code = openAIResponsesStreamErrorCode(status, errText)
 		legacyPayload.Message = http.StatusText(status)
 		legacyPayload.SequenceNumber = sequenceNumber
 	}

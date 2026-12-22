@@ -302,3 +302,33 @@ func TestBuildErrorResponseBodyWithError_RequestTimeoutIsServerError(t *testing.
 		t.Fatalf("message = %q, want upstream request timeout", payload.Error.Message)
 	}
 }
+
+func TestCloudflare1010ErrorResponses(t *testing.T) {
+	for _, tc := range []struct {
+		status     int
+		text, code string
+	}{
+		{403, "error code: 1010", "unauthorized_client"},
+		{403, " ERROR CODE: 1010\n", "unauthorized_client"},
+		{403, "error code: 10100", "insufficient_quota"},
+		{403, "Cloudflare challenge", "insufficient_quota"},
+		{429, "error code: 1010", "rate_limit_exceeded"},
+	} {
+		for _, body := range [][]byte{
+			BuildErrorResponseBody(tc.status, tc.text),
+			BuildOpenAIResponsesStreamErrorChunk(tc.status, tc.text, 1),
+			BuildOpenAIResponsesStreamFailedChunk(tc.status, tc.text, 1),
+		} {
+			if !json.Valid(body) || !strings.Contains(string(body), `"code":"`+tc.code+`"`) {
+				t.Errorf("want %q in %s", tc.code, body)
+			}
+		}
+	}
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	NewBaseAPIHandlers(nil, nil).WriteErrorResponse(c, &interfaces.ErrorMessage{StatusCode: 403, Error: &coreauth.Error{HTTPStatus: 403, Code: coreauth.ErrorCodeRequestScoped, Message: "error code: 1010"}})
+	if recorder.Code != 403 || !strings.Contains(recorder.Body.String(), `"code":"unauthorized_client"`) {
+		t.Fatalf("wrapped response %d %s", recorder.Code, recorder.Body)
+	}
+}

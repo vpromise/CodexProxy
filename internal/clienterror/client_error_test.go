@@ -253,3 +253,37 @@ func TestIsClientCancellation(t *testing.T) {
 		})
 	}
 }
+
+type signatureBodyError struct{ statusError }
+
+func (e signatureBodyError) ResponseBody() []byte { return []byte("error code: 1010") }
+
+func TestCloudflare1010RequestFault(t *testing.T) {
+	const exact = "error code: 1010"
+	for _, tc := range []struct {
+		name   string
+		status int
+		err    error
+		want   bool
+	}{
+		{"exact", 403, errors.New(exact), true},
+		{"case", 403, errors.New(" \tERROR Code: 1010\n"), true},
+		{"derived", 0, statusError{403, exact}, true},
+		{"wrapped body", 0, fmt.Errorf("upstream: %w", signatureBodyError{statusError{403, "forbidden"}}), true},
+		{"stream", 403, errors.New("responses stream terminated after response.created: " + exact), true},
+		{"other status", 401, statusError{403, exact}, false},
+		{"rate limit", 429, errors.New(exact), false},
+		{"missing status", 0, errors.New(exact), false},
+		{"ordinary", 403, errors.New("Forbidden"), false},
+		{"challenge", 403, errors.New("Cloudflare challenge: " + exact), false},
+		{"longer code", 403, errors.New(exact + "0"), false},
+		{"prose", 403, errors.New("disabled: " + exact), false},
+		{"json", 403, errors.New(`{"error":{"message":"error code: 1010"}}`), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsRequestFault(tc.status, tc.err); got != tc.want {
+				t.Fatalf("IsRequestFault = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

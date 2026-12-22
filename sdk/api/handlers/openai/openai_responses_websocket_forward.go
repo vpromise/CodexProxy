@@ -225,7 +225,8 @@ func shouldExposeResponsesUpstreamError(errMsg *interfaces.ErrorMessage) bool {
 	if errMsg == nil {
 		return false
 	}
-	return clienterror.IsRequestFault(responsesWebsocketErrorStatus(errMsg), errMsg.Error)
+	status := responsesWebsocketErrorStatus(errMsg)
+	return clienterror.IsRequestFault(status, errMsg.Error) || handlers.CloudflareSignatureBlockMessage(status, errMsg.Error) != ""
 }
 
 func writeResponsesWebsocketTerminalError(
@@ -286,10 +287,12 @@ func shouldReleaseResponsesWebsocketPinnedAuth(errMsg *interfaces.ErrorMessage) 
 	if errMsg == nil {
 		return false
 	}
-	switch responsesWebsocketErrorStatus(errMsg) {
+	status := responsesWebsocketErrorStatus(errMsg)
+	switch status {
+	case http.StatusForbidden:
+		return handlers.CloudflareSignatureBlockMessage(status, errMsg.Error) == ""
 	case http.StatusUnauthorized,
 		http.StatusPaymentRequired,
-		http.StatusForbidden,
 		http.StatusTooManyRequests,
 		http.StatusRequestTimeout,
 		http.StatusBadGateway,
@@ -558,7 +561,9 @@ func buildResponsesWebsocketErrorPayload(errMsg *interfaces.ErrorMessage) ([]byt
 			status = errMsg.StatusCode
 			errText = http.StatusText(status)
 		}
-		if errMsg.Error != nil && strings.TrimSpace(errMsg.Error.Error()) != "" {
+		if signature := handlers.CloudflareSignatureBlockMessage(status, errMsg.Error); signature != "" {
+			errText = signature
+		} else if errMsg.Error != nil && strings.TrimSpace(errMsg.Error.Error()) != "" {
 			errText = errMsg.Error.Error()
 		}
 	}

@@ -513,7 +513,9 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 			return true
 		}
 		switch status {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusPaymentRequired,
+		case http.StatusForbidden:
+			return CloudflareSignatureBlockMessage(status, err) == ""
+		case http.StatusUnauthorized, http.StatusPaymentRequired,
 			http.StatusRequestTimeout, http.StatusTooManyRequests:
 			return true
 		default:

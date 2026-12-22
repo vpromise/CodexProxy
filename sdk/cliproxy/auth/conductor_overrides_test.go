@@ -1433,6 +1433,7 @@ func TestManager_Execute_DisableCooling_RetriesAfter429RetryAfter(t *testing.T) 
 }
 
 func TestManager_RequestScopedErrorStopsCredentialFallbackWithoutSuspendingAuth(t *testing.T) {
+	signatureErr := &Error{HTTPStatus: http.StatusForbidden, Message: "error code: 1010"}
 	incompleteErr := &requestScopedStatusError{
 		status:  http.StatusRequestTimeout,
 		message: "stream error: stream disconnected before completion: stream closed before response.completed",
@@ -1488,6 +1489,9 @@ func TestManager_RequestScopedErrorStopsCredentialFallbackWithoutSuspendingAuth(
 		err                error
 		wantStatus         int
 	}{
+		{name: "Cloudflare1010 HTTP", err: signatureErr, wantStatus: http.StatusForbidden},
+		{name: "Cloudflare1010 stream", stream: true, err: signatureErr, wantStatus: http.StatusForbidden},
+		{name: "Cloudflare1010 after payload", stream: true, streamAfterPayload: true, err: signatureErr, wantStatus: http.StatusForbidden},
 		{name: "non-streaming incomplete", err: incompleteErr, wantStatus: http.StatusRequestTimeout},
 		{name: "streaming incomplete", stream: true, err: incompleteErr, wantStatus: http.StatusRequestTimeout},
 		{name: "streaming codex websocket message too big", provider: "codex", stream: true, err: messageTooBigErr, wantStatus: http.StatusRequestEntityTooLarge},
