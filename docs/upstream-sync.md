@@ -10,6 +10,24 @@ Maintain shared inference, protocol handling, local management and the CLI in th
 
 For a validated batch, identify the full public implementation SHA reachable from the publication branch. Downstream editions can consume that revision through the canonical Go module path and the fork replacement. A later ledger-only commit can point back to the implementation SHA. If a review branch is squash-merged, use the verified commit on the target branch for the durable handoff. This ledger tracks the CPA review and public source publication. Consumers maintain their build and validation records separately.
 
+## 2026-12-22 follow-up on Claude Chat instruction placement
+
+This resolves the discussion entry for [CPA ce9abb592](https://github.com/router-for-me/CLIProxyAPI/commit/ce9abb5923bcdb415785c92733a93e7844f9572e) with a selective adaptation. The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). The remaining discussion item is the relay of images in Responses tool results to Chat user messages.
+
+**Adapted.** [4ed05f82cbf88600a841bf923b0d914f9c86b249](https://github.com/vpromise/CodexProxy/commit/4ed05f82cbf88600a841bf923b0d914f9c86b249) on parent `5b03c49e35758d2f05076e918dc9f5a9182be343` was published and verified on GitHub main. The source push had no workflow runs, checks or statuses. The configured workflows cover PRs and release tags.
+
+- For Chat Completions translated to Claude, keep leading instructions in the translated system field and queue later system and developer messages after the current or next complete user turn. Keep parallel tool results together. Trailing instructions without a user turn remain top-level. Preserve explicit cache boundaries when matching equal text during relocation.
+- Restrict in-place execution to the nine known non-legacy Claude model IDs in the reviewed catalog and the non-strict cloaked path. Unrecognized models, legacy models, uncloaked mode, strict mode, explicit rebuilding and local estimation retain the previous translation layout. The existing strict policy still drops caller prompts. Upstream token counting shares the execution policy.
+- Carry the per-request choice through the v7 checked registry and compatibility path. Preserve legacy registration, plugin order, attachment-loss errors and independent baseline and working payloads. No change to native Messages or Responses translation, the JSON output policy, client fingerprints or configuration.
+
+### Evidence and validation
+
+- Before adaptation, appending a budget reminder changed the earlier system prefix. Nine top-level regression tests failed across translation and execution, including the duplicate-text cache case and a late legacy model override. Focused checks passed ten iterations and five race iterations after adaptation. Mock upstream fixtures cover JSON, streaming, token counts, API-key and OAuth layouts. The prefix checks compare translated system and message data and the roles and text of the shared conversation after wire processing. No live cache hits, cost or latency were measured.
+- Go 1.27.4 on darwin/arm64 with CGO enabled and workspaces disabled. Tree `a9503ad8175c905da20033c3e02b0be04cd33a33`. SHA-256 of the 1,961-file manifest `98425fce27dd8caa3c10e0a5813a680be577f778f8a135777778e418f180b18a` matched the tested inputs before commit.
+- Formatting, diff checks, `go vet -mod=readonly ./...`, `go build -mod=readonly -trimpath -o <scratch>/public ./cmd/server` and `go test -mod=readonly -p 6 -count=1 -timeout 360s -json ./...` passed. The full suite recorded 10,381 test and subtest passes across 74 packages and 20 packages without tests. An isolated PostgreSQL instance exercised credential saves and replay.
+- `go test -mod=readonly -race -p 4 -count=1 -timeout 480s -json ./internal/client/codex/optimize-multi-agent-v2 ./internal/runtime/executor ./internal/runtime/executor/helps ./internal/translator/claude/openai/chat-completions ./internal/translator/claude/openai/responses ./internal/translator/common ./sdk/translator ./sdk/api/handlers/openai ./sdk/cliproxy/auth ./test` recorded 6,615 test and subtest passes across ten packages.
+- No command exclusions. Both suites skipped the optional public IPv4 and Claude TLS capture tests and the 127.0.0.2 proxy override case. The ordinary suite also skipped the 127.0.0.2 source dialer case. Three WebSocket allocation tests ran only without race instrumentation.
+
 ## 2026-12-22 follow-up on incremental collaboration tools
 
 This resolves the discussion entry for [CPA 04920b21a](https://github.com/router-for-me/CLIProxyAPI/commit/04920b21afa579af9dee038fec42b5cd8dffe1d4). The reviewed boundary remains [v8.1.35](https://github.com/router-for-me/CLIProxyAPI/commit/fb3ba1e15de80ffc2465c635ce82f8e4fe70fe0d). Two discussion items remain open, covering Chat instruction placement and images in tool results.
