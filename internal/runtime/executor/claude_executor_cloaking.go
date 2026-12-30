@@ -218,7 +218,7 @@ func resolveClaudeContinuityTags(
 	} else if prevMsgID != "" && storedPromptID != "" && (hasExecutionMetadata || !isNewTurn) {
 		promptID = storedPromptID
 	} else if !hasExecutionMetadata {
-		promptID = helps.ClaudeDeterministicPromptID("cpa:prompt:" + claudeBillingFingerprintMessageText(payload))
+		promptID = helps.ClaudeDeterministicPromptID("cpa:prompt:" + continuityKey + "\x00" + claudeBillingFingerprintMessageText(payload))
 	} else {
 		promptID = storedPromptID
 	}
@@ -259,7 +259,13 @@ func claudeBillingFingerprintMessageText(payload []byte) string {
 		content.ForEach(func(_, part gjson.Result) bool {
 			if part.Get("type").String() == "text" {
 				text := part.Get("text").String()
-				if !isClaudeCodeCurrentDateReminder(text) && !isClaudeCodeContextReminder(text) {
+				if remaining, stripped := stripLeadingClaudeCodeCurrentDateReminders(text); stripped {
+					if strings.TrimSpace(remaining) == "" {
+						return true
+					}
+					text = remaining
+				}
+				if !isClaudeCodeContextReminder(text) {
 					messageText = text
 					return false
 				}
@@ -1182,6 +1188,21 @@ func isClaudeCodeCurrentDateReminder(text string) bool {
 	return strings.HasPrefix(text, "<system-reminder>\nAs you answer the user's questions, you can use the following context:\n# currentDate\nToday's date is ")
 }
 
+func stripLeadingClaudeCodeCurrentDateReminders(raw string) (string, bool) {
+	remaining := raw
+	stripped := false
+	const closingTag = "</system-reminder>"
+	for isClaudeCodeCurrentDateReminder(remaining) {
+		endIdx := strings.Index(remaining, closingTag)
+		if endIdx < 0 {
+			return remaining, stripped
+		}
+		stripped = true
+		remaining = strings.TrimLeft(remaining[endIdx+len(closingTag):], "\r\n")
+	}
+	return remaining, stripped
+}
+
 func injectClaudeCodeCurrentDate(payload []byte, now time.Time) []byte {
 	firstUserIdx := firstClaudeUserMessageIndex(payload)
 	if firstUserIdx < 0 {
@@ -1211,18 +1232,30 @@ func injectClaudeCodeCurrentDate(payload []byte, now time.Time) []byte {
 	rawBlocks := make([]string, 0, len(blocks)+1)
 	actualTextCached := false
 	for _, block := range blocks {
+		raw := block.Raw
 		if block.Get("type").String() == "text" {
 			text := block.Get("text").String()
-			if isClaudeCodeCurrentDateReminder(text) {
-				continue
+			if remaining, stripped := stripLeadingClaudeCodeCurrentDateReminders(text); stripped {
+				if strings.TrimSpace(remaining) == "" {
+					continue
+				}
+				updated, errSet := sjson.SetRaw(raw, "text", marshalJSONStringWithoutHTMLEscape(remaining))
+				if errSet != nil {
+					return payload
+				}
+				raw, text = updated, remaining
 			}
 			if !actualTextCached && !isClaudeCodeContextReminder(text) && strings.TrimSpace(text) != "" {
-				rawBlocks = append(rawBlocks, withEphemeralCacheControl(block.Raw))
+				// Only a split reminder inherits the original block's explicit TTL.
+				if raw == block.Raw || !isValidTopClaudeCacheControl(block.Get("cache_control")) {
+					raw = withEphemeralCacheControl(raw)
+				}
+				rawBlocks = append(rawBlocks, raw)
 				actualTextCached = true
 				continue
 			}
 		}
-		rawBlocks = append(rawBlocks, block.Raw)
+		rawBlocks = append(rawBlocks, raw)
 	}
 
 	// Anthropic requires the user message following an assistant tool_use turn

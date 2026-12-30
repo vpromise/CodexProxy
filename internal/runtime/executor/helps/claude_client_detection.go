@@ -281,7 +281,7 @@ func measuredClaudeCodeHelperHeadersMatch(headers http.Header, cfg *config.Confi
 		candidate.hasVersion = true
 	}
 	matchesSoftware := meetsClaudeDeviceProfileBaseline(candidate, profile)
-	if !matchesSoftware && profile.version == (claudeCLIVersion{major: 2, minor: 1, patch: 351}) && candidate.version.patch >= 321 && plausibleClaudeCodeVersion(candidate.version, cfg) {
+	if !matchesSoftware && (profile.version == (claudeCLIVersion{major: 2, minor: 1, patch: 354}) || profile.version == (claudeCLIVersion{major: 2, minor: 1, patch: 351})) && candidate.version.patch >= 321 && plausibleClaudeCodeVersion(candidate.version, cfg) {
 		matchesSoftware = candidate.PackageVersion == profile.PackageVersion && candidate.RuntimeVersion == profile.RuntimeVersion
 	}
 	if !matchesSoftware && (cfg == nil || strings.TrimSpace(cfg.ClaudeHeaderDefaults.UserAgent) == "") {

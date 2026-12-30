@@ -9,7 +9,7 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-// NormalizeCodexAudioPair adapts inline audio for the ChatGPT Codex backend
+// NormalizeCodexAudioPair adapts inline audio for ChatGPT Codex and official OpenAI API hosts
 // before payload rules. Custom Responses backends retain their own wire shape.
 func NormalizeCodexAudioPair(baseURL string, original, working []byte) ([]byte, []byte) {
 	mayHaveAudio := func(body []byte) bool {
@@ -19,8 +19,12 @@ func NormalizeCodexAudioPair(baseURL string, original, working []byte) ([]byte, 
 		return original, working
 	}
 	target, err := url.Parse(strings.TrimSpace(baseURL))
-	if err != nil || !strings.EqualFold(strings.TrimSuffix(target.Hostname(), "."), "chatgpt.com") ||
-		(target.Path != "/backend-api/codex" && !strings.HasPrefix(target.Path, "/backend-api/codex/")) {
+	if err != nil {
+		return original, working
+	}
+	host := strings.ToLower(strings.TrimSuffix(target.Hostname(), "."))
+	chatgpt := host == "chatgpt.com" && (target.Path == "/backend-api/codex" || strings.HasPrefix(target.Path, "/backend-api/codex/"))
+	if !chatgpt && !isOpenAIAudioAPI(target.Scheme, host) {
 		return original, working
 	}
 	return normalizeCodexInputAudio(original), normalizeCodexInputAudio(working)
@@ -94,4 +98,30 @@ func codexAudioMIME(format string) string {
 		return format
 	}
 	return "audio/" + format
+}
+
+func isOpenAIAudioAPI(scheme, host string) bool {
+	switch scheme {
+	case "http", "https", "ws", "wss":
+	default:
+		return false
+	}
+	if host == "api.openai.com" {
+		return true
+	}
+	region, ok := strings.CutSuffix(host, ".api.openai.com")
+	return ok && isOpenAIAPIRegionLabel(region)
+}
+func isOpenAIAPIRegionLabel(label string) bool {
+	if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for i := 0; i < len(label); i++ {
+		ch := label[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }

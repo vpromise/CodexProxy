@@ -5,7 +5,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
-	"sync"
+
+	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 )
 
 const (
@@ -20,7 +21,7 @@ const (
 // concurrent read/write, so the account-profile and refresh paths have to take
 // the same lock as the pool paths. Reaching into Auth.Metadata directly from a
 // request path is a data race even when the keys differ.
-var claudeDevicePoolMu sync.Mutex
+var claudeDevicePoolMu = &baseauth.MetadataMu
 
 // GenerateDeviceIDPool creates the fixed-size device pool stored with a Claude credential.
 func GenerateDeviceIDPool() ([]string, error) {
@@ -142,8 +143,8 @@ func ReadDeviceIDPool(metadata *map[string]any) any {
 	if metadata == nil {
 		return nil
 	}
-	claudeDevicePoolMu.Lock()
-	defer claudeDevicePoolMu.Unlock()
+	claudeDevicePoolMu.RLock()
+	defer claudeDevicePoolMu.RUnlock()
 
 	if *metadata == nil {
 		*metadata = make(map[string]any)
@@ -179,8 +180,8 @@ func ReadMetadataString(metadata *map[string]any, key string) string {
 	if metadata == nil {
 		return ""
 	}
-	claudeDevicePoolMu.Lock()
-	defer claudeDevicePoolMu.Unlock()
+	claudeDevicePoolMu.RLock()
+	defer claudeDevicePoolMu.RUnlock()
 
 	if *metadata == nil {
 		return ""
@@ -194,8 +195,8 @@ func ReadMetadataBool(metadata *map[string]any, key string) bool {
 	if metadata == nil {
 		return false
 	}
-	claudeDevicePoolMu.Lock()
-	defer claudeDevicePoolMu.Unlock()
+	claudeDevicePoolMu.RLock()
+	defer claudeDevicePoolMu.RUnlock()
 
 	if *metadata == nil {
 		return false

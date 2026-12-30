@@ -410,3 +410,18 @@ func TestForwardResponsesStreamDropsIncompleteTrailingDataChunkOnFlush(t *testin
 		t.Fatalf("unterminated framing test stream did not end with an error: %q", got)
 	}
 }
+
+func TestStaleCompletionEventKeepsResponsesStreamOpen(t *testing.T) {
+	for _, label := range []string{"response.completed", "response.incomplete", "response.done"} {
+		var out bytes.Buffer
+		f := &responsesSSEFramer{}
+		f.WriteChunk(&out, []byte("event: "+label+"\r\nid: 123\r\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\"}}\r\n\r\n"))
+		if f.terminalEvent != "" || !strings.Contains(out.String(), "event: response.output_item.done\n") || !strings.Contains(out.String(), "id: 123") {
+			t.Fatalf("%s ended the stream or changed metadata: %s", label, out.String())
+		}
+		f.WriteChunk(&out, []byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"real\",\"output\":[]}}\n\n"))
+		if f.terminalEvent != "response.completed" || !strings.Contains(out.String(), "\"real\"") || strings.Count(out.String(), "fc_1") != 2 {
+			t.Fatalf("missing completed response or repaired tool output: %s", out.String())
+		}
+	}
+}

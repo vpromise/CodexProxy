@@ -98,3 +98,25 @@ func TestGetAvailableModelsInvalidatesCacheOnRegistryChanges(t *testing.T) {
 		t.Fatalf("expected model to reappear after resume, got %d", len(models))
 	}
 }
+
+func TestCatalogStableOrderAfterRegistration(t *testing.T) {
+	r := newTestModelRegistry()
+	for _, id := range []string{"z", "a", "c", "b", "y"} {
+		r.RegisterClient(id, "claude", []*ModelInfo{{ID: id}})
+	}
+	for i := 0; i < 8; i++ {
+		for _, format := range []string{"openai", "claude"} {
+			models := r.GetAvailableModels(format)
+			if len(models) != 5 {
+				t.Fatalf("%s: got %d entries", format, len(models))
+			}
+			for j, want := range []string{"a", "b", "c", "y", "z"} {
+				if models[j]["id"] != want {
+					t.Fatalf("%s item %d: got %v, want %s", format, j, models[j]["id"], want)
+				}
+			}
+		}
+		r.UnregisterClient("c")
+		r.RegisterClient("c", "claude", []*ModelInfo{{ID: "c"}})
+	}
+}

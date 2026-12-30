@@ -278,7 +278,7 @@ func (e *ClaudeExecutor) prepareClaudeThreadBetas(ctx context.Context, request *
 		return nil, errBind
 	}
 	if !found {
-		return nil, helps.ClaudeThreadBetaConflictError{}
+		return nil, helps.ClaudeThreadNotFoundError{}
 	}
 	declared := claudeRequestedBetas(strings.Join(helps.HeaderValuesCaseInsensitive(request.Header, "Anthropic-Beta"), ","), nil)
 	for beta, needed := range map[string]bool{

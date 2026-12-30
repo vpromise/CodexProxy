@@ -591,7 +591,10 @@ func (a *Auth) AccountInfo() (string, string) {
 	if a == nil {
 		return "", ""
 	}
-	switch a.AuthKind() {
+
+	baseauth.MetadataMu.RLock()
+	defer baseauth.MetadataMu.RUnlock()
+	switch a.authKindLocked() {
 	case AuthKindOAuth:
 		if a.Metadata != nil {
 			if v, ok := a.Metadata["email"].(string); ok {
@@ -603,7 +606,7 @@ func (a *Auth) AccountInfo() (string, string) {
 		}
 		return "oauth", ""
 	case AuthKindAPIKey:
-		if apiKey := authAttribute(a, AttributeAPIKey); apiKey != "" {
+		if apiKey := authAttributeLocked(a, AttributeAPIKey); apiKey != "" {
 			return "api_key", apiKey
 		}
 		return "api_key", ""

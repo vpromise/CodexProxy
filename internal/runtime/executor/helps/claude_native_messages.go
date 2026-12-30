@@ -101,6 +101,8 @@ var customClaudeAdaptiveOnlyModels = map[string]struct{}{
 	"claude-haiku-5-5":  {},
 	"claude-sonnet-5-5": {},
 	"claude-opus-5-5":   {},
+	"claude-sonnet-5-6": {},
+	"claude-opus-5-6":   {},
 }
 
 func validateCustomClaudeThinkingBudget(model string, thinking gjson.Result) error {

@@ -274,7 +274,7 @@ func (f *responsesSSEFramer) repairFrame(frame []byte) []byte {
 		return frame
 	}
 
-	payloadType := gjson.GetBytes(payload, "type").String()
+	payloadType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 	if responsesSSEErrorEvent(payloadType) || responsesSSEPayloadHasErrorForEvent(streamEvent, payload) {
 		f.dataFrames++
 		if payloadType != "" {
@@ -283,9 +283,9 @@ func (f *responsesSSEFramer) repairFrame(frame []byte) []byte {
 		return f.repairErrorPayload(payload)
 	}
 	eventType := payloadType
-	if responsesSSETerminalEvent(streamEvent) {
-		eventType = streamEvent
-	} else if eventType == "" {
+	// Keep explicit errors authoritative, but never let a stale completion
+	// header terminate a typed output item or delta.
+	if eventType == "" || responsesSSEErrorEvent(streamEvent) {
 		eventType = streamEvent
 	}
 	if responsesSSEErrorEvent(eventType) {
@@ -299,6 +299,9 @@ func (f *responsesSSEFramer) repairFrame(frame []byte) []byte {
 	f.dataFrames++
 	if eventType != "" {
 		f.lastEvent = sanitizeResponsesStreamEventName(eventType)
+	}
+	if responsesSSETerminalEvent(streamEvent) && streamEvent != eventType {
+		frame = responsesSSEFrameWithEvent(frame, eventType)
 	}
 	if responsesSSETerminalEvent(eventType) {
 		f.terminalEvent = eventType
@@ -430,6 +433,26 @@ func responsesSSEDataPayload(frame []byte) ([]byte, bool) {
 		found = true
 	}
 	return payload, found
+}
+
+func responsesSSEFrameWithEvent(frame []byte, eventName string) []byte {
+	var out bytes.Buffer
+	if eventName != "" && !strings.ContainsAny(eventName, "\r\n") {
+		out.WriteString("event: ")
+		out.WriteString(eventName)
+		out.WriteByte('\n')
+	}
+	for _, line := range bytes.Split(frame, []byte("\n")) {
+		line = bytes.TrimRight(line, "\r")
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 || bytes.HasPrefix(trimmed, []byte("event:")) {
+			continue
+		}
+		out.Write(line)
+		out.WriteByte('\n')
+	}
+	out.WriteByte('\n')
+	return out.Bytes()
 }
 
 func responsesSSEFrameWithData(frame, payload []byte) []byte {

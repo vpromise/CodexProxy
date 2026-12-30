@@ -14,6 +14,11 @@ func ResolveModelInfo(name, modelType string, support *registry.ThinkingSupport)
 	trimmedName := strings.TrimSpace(name)
 	baseName := strings.TrimSpace(thinking.ParseSuffix(trimmedName).ModelName)
 	info := registry.LookupStaticModelInfo(baseName)
+	if info == nil && strings.EqualFold(strings.TrimSpace(modelType), "claude") {
+		if native, ok := strings.CutPrefix(strings.ToLower(baseName), "anthropic/"); ok && (native == "claude-opus-5-6" || native == "claude-sonnet-5-6") {
+			info = registry.LookupStaticModelInfoByChannel(native, "claude")
+		}
+	}
 	if info == nil {
 		info = &registry.ModelInfo{}
 	}

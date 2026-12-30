@@ -21,11 +21,13 @@ func DetectClaudeBetaFeatures(body []byte) ClaudeBetaFeatures {
 	root := gjson.ParseBytes(body)
 	model := canonicalClaudeBetaModel(root.Get("model").String())
 	perTurnControl := claudeBetaModelMatches(model, "claude-opus-5-5") ||
+		claudeBetaModelMatches(model, "claude-opus-5-6") ||
 		claudeBetaModelMatches(model, "claude-fable-5-1") ||
 		claudeBetaModelMatches(model, "claude-fable-5-2") ||
-		claudeBetaModelMatches(model, "claude-sonnet-5-5") || IsClaudeHaiku55Model(model)
+		claudeBetaModelMatches(model, "claude-sonnet-5-5") ||
+		claudeBetaModelMatches(model, "claude-sonnet-5-6") || IsClaudeHaiku55Model(model)
 	supportsMidConversation := claudeModelSupportsMidConversationTools(model)
-	sonnet5 := claudeBetaModelMatches(model, "claude-sonnet-5") && !claudeBetaModelMatches(model, "claude-sonnet-5-5")
+	sonnet5 := claudeBetaModelMatches(model, "claude-sonnet-5") && !perTurnControl
 	features := ClaudeBetaFeatures{
 		MidConversationTools: supportsMidConversation && !sonnet5,
 		PerTurnControl:       perTurnControl,
@@ -81,11 +83,12 @@ func IsClaudeHaiku55Model(model string) bool {
 	return claudeBetaModelMatches(canonicalClaudeBetaModel(model), "claude-haiku-5-5")
 }
 
-// ClaudeModelUsesProgressDisplay identifies the models in the captured 2.1.321 CLI profile.
+// ClaudeModelUsesProgressDisplay identifies models using progress display in Claude Code.
 // It selects capability betas without changing the caller's thinking display or history.
 func ClaudeModelUsesProgressDisplay(model string) bool {
 	model = canonicalClaudeBetaModel(model)
 	return claudeBetaModelMatches(model, "claude-opus-5-5") ||
+		claudeBetaModelMatches(model, "claude-opus-5-6") ||
 		claudeBetaModelMatches(model, "claude-fable-5-1") ||
 		claudeBetaModelMatches(model, "claude-fable-5-2") ||
 		claudeBetaModelMatches(model, "claude-sonnet-5") || IsClaudeHaiku55Model(model)

@@ -9,7 +9,7 @@ import (
 
 func TestCodexAudioPairBackendAndOrdering(t *testing.T) {
 	const raw = ` { "input":[{"type":"message","content":[{"type":"input_image","image_url":"keep"},{"type":"input_audio","input_audio":{"data":"AQI=","format":"MP3"}},{"type":"input_audio","format":"wav","data":"AwQ="}]},{"content":[{"type":"input_audio","data":"data:audio/flac;base64,AQ=="},{"type":"input_audio","audio_url":"keep","data":"ignore"},{"type":"input_audio","data":""}]}], "n":9007199254740993 }`
-	for _, base := range []string{"https://api.openai.com/v1", "https://chatgpt.com.invalid/backend-api/codex", "https://chatgpt.com/other"} {
+	for _, base := range []string{"https://api.openai.com.invalid/v1", "https://a.b.api.openai.com", "https://-us.api.openai.com", "ftp://api.openai.com", "https://chatgpt.com.invalid/backend-api/codex", "https://chatgpt.com/other"} {
 		a, b := NormalizeCodexAudioPair(base, []byte(raw), []byte(raw))
 		if string(a) != raw || string(b) != raw {
 			t.Fatalf("custom upstream changed %s", base)
@@ -30,5 +30,15 @@ func TestCodexAudioPairBackendAndOrdering(t *testing.T) {
 	a[0] = 'x'
 	if b[0] == 'x' || !bytes.Equal(b, normalizeCodexInputAudio(b)) {
 		t.Fatal("aliased pair or non-idempotent audio conversion")
+	}
+}
+
+func TestCodexAudioOfficialAPIHosts(t *testing.T) {
+	const raw = `{"input":[{"content":[{"type":"input_audio","input_audio":{"data":"AQI=","format":"wav"}}]}]}`
+	for _, host := range []string{"https://api.openai.com/v1", "wss://Us-East.api.openai.com.:443/v1"} {
+		a, b := NormalizeCodexAudioPair(host, []byte(raw), []byte(raw))
+		if !bytes.Equal(a, b) || gjson.GetBytes(a, "input.0.content.0.audio_url").String() != "data:audio/wav;base64,AQI=" {
+			t.Fatalf("official host skipped %s", host)
+		}
 	}
 }

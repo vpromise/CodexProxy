@@ -6,18 +6,22 @@ import (
 	"testing"
 )
 
-func TestClaudeDefaultSoftwareTuple2351(t *testing.T) {
+func TestClaudeDefaultSoftwareTuple2354(t *testing.T) {
 	for _, cfg := range []*config.Config{nil, {}} {
 		req := httptest.NewRequest("POST", "https://example.invalid/messages", nil)
 		ApplyClaudeDefaultDeviceProfileHeaders(req, cfg)
-		for key, want := range map[string]string{"User-Agent": "claude-cli/2.1.351 (external, cli)", "X-Stainless-Package-Version": "0.128.0", "X-Stainless-Runtime-Version": "v26.12.1", "X-Stainless-Os": "MacOS", "X-Stainless-Arch": "arm64"} {
+		for key, want := range map[string]string{"User-Agent": "claude-cli/2.1.354 (external, cli)", "X-Stainless-Package-Version": "0.128.0", "X-Stainless-Runtime-Version": "v26.12.1", "X-Stainless-Os": "MacOS", "X-Stainless-Arch": "arm64"} {
 			if got := req.Header.Get(key); got != want {
 				t.Errorf("%s = %q, want %q", key, got, want)
 			}
 		}
-		if got := DefaultClaudeVersion(cfg); got != "2.1.351" {
+		if got := DefaultClaudeVersion(cfg); got != "2.1.354" {
 			t.Errorf("billing version = %q", got)
 		}
+	}
+	prior := &config.Config{ClaudeHeaderDefaults: config.ClaudeHeaderDefaults{UserAgent: "claude-cli/2.1.351 (external, cli)"}}
+	if DefaultClaudeVersion(prior) != "2.1.351" {
+		t.Fatal("explicit prior baseline overwritten")
 	}
 	cfg := &config.Config{ClaudeHeaderDefaults: config.ClaudeHeaderDefaults{UserAgent: "claude-cli/2.1.280 (external, cli)", PackageVersion: "custom-sdk", RuntimeVersion: "custom-runtime"}}
 	req := httptest.NewRequest("POST", "https://example.invalid/messages", nil)

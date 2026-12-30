@@ -65,7 +65,8 @@ func ValidateNativeClaudeModelRequest(body []byte, modelInfo *registry.ModelInfo
 			return invalid("Thinking may not be enabled when tool_choice forces tool use.")
 		}
 		switch model {
-		case "claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2":
+		case "claude-opus-5-6", "claude-sonnet-5-6",
+			"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2":
 			return invalid("tool_choice type tool and any are not supported for this model")
 		}
 	}
@@ -127,7 +128,8 @@ func ValidateNativeClaudeModelRequest(body []byte, modelInfo *registry.ModelInfo
 // thinking block to the original system, tools, and conversation history.
 func ClaudeModelChecksThinkingPrefix(modelInfo *registry.ModelInfo) bool {
 	switch claudeThinkingModel(modelInfo) {
-	case "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+	case "claude-opus-5-6", "claude-sonnet-5-6",
+		"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
 		"claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-1", "claude-mythos-5-2":
 		return true
 	default:
@@ -142,7 +144,8 @@ func ClaudeThinkingTypeForNone(modelInfo *registry.ModelInfo) (string, error) {
 	switch claudeThinkingModel(modelInfo) {
 	case "claude-sonnet-5-5":
 		return "between_tools", nil
-	case "claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2",
+	case "claude-opus-5-6", "claude-sonnet-5-6",
+		"claude-opus-5-5", "claude-fable-5", "claude-fable-5-1", "claude-fable-5-2",
 		"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2", "claude-mythos-preview":
 		return "", NewThinkingErrorWithModel(ErrInvalidThinkingConfig, "thinking cannot be disabled for this model; use adaptive thinking with a supported effort", modelInfo.ID)
 	default:
@@ -177,7 +180,8 @@ func ValidateClaudeModelRequest(body []byte, modelInfo *registry.ModelInfo) erro
 		return nil
 	}
 	switch model {
-	case "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+	case "claude-opus-5-6", "claude-sonnet-5-6",
+		"claude-opus-5", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
 		"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2",
 		"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2":
 		return NewThinkingErrorWithModel(ErrInvalidThinkingConfig, "manual thinking budgets are not supported for this model; use adaptive thinking with a supported effort", modelInfo.ID)
@@ -191,6 +195,9 @@ func claudeThinkingModel(modelInfo *registry.ModelInfo) string {
 		return ""
 	}
 	model := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(modelInfo.ID)), ".", "-")
+	if native := strings.TrimPrefix(ParseSuffix(model).ModelName, "anthropic/"); native == "claude-opus-5-6" || native == "claude-sonnet-5-6" {
+		return native
+	}
 	// Registry snapshots may retain a dated model ID. Match only its eight-digit
 	// date suffix so future version numbers cannot match an older model family.
 	if separator := strings.LastIndexByte(model, '-'); separator >= 0 {
@@ -200,7 +207,8 @@ func claudeThinkingModel(modelInfo *registry.ModelInfo) string {
 		}
 	}
 	switch model {
-	case "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-5-5",
+	case "claude-opus-5-6", "claude-sonnet-5-6",
+		"claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-opus-5-5",
 		"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2",
 		"claude-mythos-5", "claude-mythos-5-1", "claude-mythos-5-2", "claude-mythos-preview",
 		"claude-sonnet-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
