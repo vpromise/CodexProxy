@@ -143,8 +143,9 @@ func ReadDeviceIDPool(metadata *map[string]any) any {
 	if metadata == nil {
 		return nil
 	}
-	claudeDevicePoolMu.RLock()
-	defer claudeDevicePoolMu.RUnlock()
+	// A cold read initializes the map, so it needs exclusive access.
+	claudeDevicePoolMu.Lock()
+	defer claudeDevicePoolMu.Unlock()
 
 	if *metadata == nil {
 		*metadata = make(map[string]any)

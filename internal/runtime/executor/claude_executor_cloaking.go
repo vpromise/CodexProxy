@@ -210,7 +210,8 @@ func resolveClaudeContinuityTags(
 
 	credIdentity := claudeDiagnosticsCredentialIdentity(auth)
 	isNewTurn := helps.IsClaudeNewPromptTurn(payload)
-	localSessionKey := cliproxyauth.AccessScopeFromContext(ctx).LocalSessionKey(sessionID)
+	scope := cliproxyauth.AccessScopeFromContext(ctx)
+	localSessionKey := scope.LocalSessionKey(sessionID)
 	continuityKey, seq, prevMsgID, storedPrevReq, storedPromptID := helps.BeginClaudeContinuity(credIdentity, localSessionKey, isNewTurn, existingPromptID)
 
 	if existingPromptID != "" {
@@ -218,7 +219,14 @@ func resolveClaudeContinuityTags(
 	} else if prevMsgID != "" && storedPromptID != "" && (hasExecutionMetadata || !isNewTurn) {
 		promptID = storedPromptID
 	} else if !hasExecutionMetadata {
-		promptID = helps.ClaudeDeterministicPromptID("cpa:prompt:" + continuityKey + "\x00" + claudeBillingFingerprintMessageText(payload))
+		// The same authorized account can have different local record IDs on
+		// different nodes. Keep the signed prefix stable for that replay owner
+		// without sharing local continuity state or relaxing replay validation.
+		promptScope := scope.ClaudePromptScope(auth, sessionID)
+		if promptScope == "" {
+			promptScope = continuityKey
+		}
+		promptID = helps.ClaudeDeterministicPromptID("cpa:prompt:" + promptScope + "\x00" + claudeBillingFingerprintMessageText(payload))
 	} else {
 		promptID = storedPromptID
 	}

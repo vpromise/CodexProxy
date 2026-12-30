@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	baseauth "github.com/router-for-me/CLIProxyAPI/v7/internal/auth"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/registry"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
@@ -98,6 +99,21 @@ func (s *AccessScope) PreservesClaudeBody(a *Auth) bool {
 // CallerManagesClaudeCache limits the cache policy independently of body conversion.
 func (s *AccessScope) CallerManagesClaudeCache(a *Auth) bool {
 	return s.Enabled() && s.callerManagedCache && s.provider == "claude" && s.Allows(a)
+}
+
+// ClaudePromptScope identifies an already selected pool member across nodes.
+// It is only a namespace for derived prompt IDs and never authorizes replay.
+func (s *AccessScope) ClaudePromptScope(a *Auth, sessionID string) string {
+	if !s.Enabled() || s.denied || s.caller == "" || s.provider != "claude" || a == nil || a.Provider != "claude" || sessionID == "" {
+		return ""
+	}
+	baseauth.MetadataMu.RLock()
+	account := AccountIdentity(a)
+	baseauth.MetadataMu.RUnlock()
+	if account == "" || !s.members[account] {
+		return ""
+	}
+	return "replay:" + s.pool + "\x00" + account + "\x00" + s.LocalSessionKey(sessionID)
 }
 
 // ClaudeReplayOwner returns the authenticated, currently authorized replay scope.
