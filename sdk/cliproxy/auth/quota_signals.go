@@ -1,8 +1,10 @@
 package auth
 
 import (
+	"maps"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -251,4 +253,53 @@ func sameQuotaObservationAccount(a, b *Auth) bool {
 		return true
 	}
 	return authRefreshToken(a) != "" && authRefreshToken(a) == authRefreshToken(b)
+}
+
+// discardElapsedWindows is used only when carrying a passive snapshot across
+// a disable boundary. A five-hour reset must not erase a live weekly window.
+// Keep ObservedAt even for an empty snapshot to fence older observations.
+func (q *QuotaState) discardElapsedWindows(now time.Time) {
+	if q.ObservedAt.IsZero() || len(q.Signals) == 0 {
+		return
+	}
+	var expired []string
+	for name, raw := range q.Signals {
+		key := strings.ToLower(name)
+		var prefix string
+		var reset time.Time
+		switch {
+		case strings.HasPrefix(key, "anthropic-ratelimit-unified-") && strings.HasSuffix(key, "-reset"):
+			prefix = strings.TrimSuffix(key, "reset")
+			reset, _ = parseTimeValue(raw)
+		case strings.HasPrefix(key, "x-codex-") && strings.HasSuffix(key, "-reset-at"):
+			prefix = strings.TrimSuffix(key, "reset-at")
+			reset, _ = parseTimeValue(raw)
+		case strings.HasPrefix(key, "x-codex-") && strings.HasSuffix(key, "-reset-after-seconds"):
+			prefix = strings.TrimSuffix(key, "reset-after-seconds")
+			if seconds, err := strconv.ParseUint(raw, 10, 32); err == nil {
+				reset = q.ObservedAt.Add(time.Duration(seconds) * time.Second)
+			}
+		}
+		if !reset.IsZero() && !reset.After(now) {
+			expired = append(expired, prefix)
+		}
+	}
+	if len(expired) == 0 {
+		return
+	}
+	q.Signals = maps.Clone(q.Signals)
+	for name := range q.Signals {
+		key := strings.ToLower(name)
+		for _, prefix := range expired {
+			field, ok := strings.CutPrefix(key, prefix)
+			if !ok {
+				continue
+			}
+			if prefix == "anthropic-ratelimit-unified-" && field != "reset" && field != "status" && field != "utilization" && field != "representative-claim" {
+				continue
+			}
+			delete(q.Signals, name)
+			break
+		}
+	}
 }

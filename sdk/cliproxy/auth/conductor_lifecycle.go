@@ -281,10 +281,11 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 	auth.Generation = existing.Generation + 1
 	auth.availabilityEpoch = existing.availabilityEpoch
 	auth.accountCooldown = existing.accountCooldown
+	now := time.Now()
 	if (existing.Disabled || existing.Status == StatusDisabled) != (auth.Disabled || auth.Status == StatusDisabled) {
 		auth.availabilityEpoch++
+		auth.Quota.discardElapsedWindows(now)
 	}
-	now := time.Now()
 	cooldownStateChanged := false
 	if !existing.Disabled && existing.Status != StatusDisabled && !auth.Disabled && auth.Status != StatusDisabled {
 		if mode == updateModeReplace && len(auth.ModelStates) == 0 && len(existing.ModelStates) > 0 {
