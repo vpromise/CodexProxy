@@ -16,6 +16,33 @@ import (
 // up promptly to detect and refresh any credentials that expired during sleep.
 const maxRefreshTimerWait = 30 * time.Second
 
+// A queued refresh owns one temporary deadline, never credential material.
+type refreshJob struct {
+	id                           string
+	epoch, version, availability uint64
+	until                        time.Time
+}
+
+func (j *refreshJob) matches(a *Auth) bool {
+	return a != nil && j.epoch == a.RegistrationEpoch && j.version == a.CredentialVersion && j.availability == a.availabilityEpoch
+}
+
+func (m *Manager) releaseRefreshJob(job *refreshJob) {
+	m.mu.Lock()
+	a := m.auths[job.id]
+	if a == nil || a.pendingRefresh != job {
+		m.mu.Unlock()
+		return
+	}
+	a.pendingRefresh = nil
+	if a.NextRefreshAfter.Equal(job.until) {
+		a.NextRefreshAfter = time.Time{}
+		a.Generation++
+	}
+	m.mu.Unlock()
+	m.queueRefreshReschedule(job.id)
+}
+
 type authAutoRefreshLoop struct {
 	manager     *Manager
 	interval    time.Duration
@@ -27,7 +54,7 @@ type authAutoRefreshLoop struct {
 	dirty map[string]struct{}
 
 	wakeCh chan struct{}
-	jobs   chan string
+	jobs   chan *refreshJob
 }
 
 func newAuthAutoRefreshLoop(manager *Manager, interval time.Duration, concurrency int) *authAutoRefreshLoop {
@@ -48,7 +75,7 @@ func newAuthAutoRefreshLoop(manager *Manager, interval time.Duration, concurrenc
 		index:       make(map[string]*refreshHeapItem),
 		dirty:       make(map[string]struct{}),
 		wakeCh:      make(chan struct{}, 1),
-		jobs:        make(chan string, jobBuffer),
+		jobs:        make(chan *refreshJob, jobBuffer),
 	}
 }
 
@@ -74,11 +101,23 @@ func (l *authAutoRefreshLoop) run(ctx context.Context) {
 	if workers <= 0 {
 		workers = refreshMaxConcurrency
 	}
+	var wg sync.WaitGroup
 	for i := 0; i < workers; i++ {
-		go l.worker(ctx)
+		wg.Go(func() { l.worker(ctx) })
 	}
 
 	l.loop(ctx)
+	// The loop is the only sender. Release buffered jobs on shutdown even
+	// if a worker is still waiting for a credential lock.
+	for {
+		select {
+		case job := <-l.jobs:
+			l.manager.releaseRefreshJob(job)
+		default:
+			wg.Wait()
+			return
+		}
+	}
 }
 
 func (l *authAutoRefreshLoop) worker(ctx context.Context) {
@@ -86,13 +125,17 @@ func (l *authAutoRefreshLoop) worker(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case authID := <-l.jobs:
-			if authID == "" {
-				continue
-			}
-			l.manager.refreshAuth(ctx, authID)
-			l.queueReschedule(authID)
+		case job := <-l.jobs:
+			l.processJob(ctx, job)
 		}
+	}
+}
+
+func (l *authAutoRefreshLoop) processJob(ctx context.Context, job *refreshJob) {
+	defer l.queueReschedule(job.id)
+	defer l.manager.releaseRefreshJob(job)
+	if ctx.Err() == nil {
+		_, _ = l.manager.refreshWithJob(ctx, job.id, "", job)
 	}
 }
 
@@ -252,6 +295,7 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 	next, shouldSchedule := l.manager.nextRefreshCheckAt(now, auth, l.interval)
 	shouldRefresh := manager.shouldRefresh(auth, now)
 	exec := manager.executors[auth.Provider]
+	job := &refreshJob{id: authID, epoch: auth.RegistrationEpoch, version: auth.CredentialVersion, availability: auth.availabilityEpoch}
 	manager.mu.RUnlock()
 
 	if !shouldSchedule {
@@ -269,7 +313,7 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 		return
 	}
 
-	if !manager.markRefreshPending(authID, now) {
+	if !manager.reserveRefreshJob(job, now) {
 		manager.mu.RLock()
 		auth = manager.auths[authID]
 		next, shouldSchedule = l.manager.nextRefreshCheckAt(now, auth, l.interval)
@@ -284,8 +328,8 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 
 	select {
 	case <-ctx.Done():
-		return
-	case l.jobs <- authID:
+		manager.releaseRefreshJob(job)
+	case l.jobs <- job:
 	}
 }
 

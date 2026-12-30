@@ -107,6 +107,7 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 	m.authEpochs[auth.ID]++
 	auth.RegistrationEpoch = m.authEpochs[auth.ID]
 	auth.CredentialVersion = 1
+	auth.pendingRefresh = nil
 	auth.Generation = 1
 	auth.availabilityEpoch = 1
 	auth.accountCooldown = accountCooldownObservation{}
@@ -285,6 +286,16 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 	if (existing.Disabled || existing.Status == StatusDisabled) != (auth.Disabled || auth.Status == StatusDisabled) {
 		auth.availabilityEpoch++
 		auth.Quota.discardElapsedWindows(now)
+	}
+	// Never import queue ownership from a caller snapshot. Keep it across
+	// unrelated edits, and retire only its own deadline on replacement.
+	auth.pendingRefresh = nil
+	if job := existing.pendingRefresh; job != nil && auth.NextRefreshAfter.Equal(job.until) && mode != updateModeRefresh {
+		if job.matches(auth) {
+			auth.pendingRefresh = job
+		} else {
+			auth.NextRefreshAfter = time.Time{}
+		}
 	}
 	cooldownStateChanged := false
 	if !existing.Disabled && existing.Status != StatusDisabled && !auth.Disabled && auth.Status != StatusDisabled {
@@ -485,6 +496,7 @@ func (m *Manager) Load(ctx context.Context) error {
 		m.authEpochs[auth.ID]++
 		auth.RegistrationEpoch = m.authEpochs[auth.ID]
 		auth.CredentialVersion = 1
+		auth.pendingRefresh = nil
 		auth.Generation = 1
 		auth.availabilityEpoch = 1
 		auth.accountCooldown = accountCooldownObservation{}

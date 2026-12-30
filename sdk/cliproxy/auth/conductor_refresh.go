@@ -384,9 +384,22 @@ func authLastRefreshTimestamp(a *Auth) (time.Time, bool) {
 }
 
 func (m *Manager) markRefreshPending(id string, now time.Time) bool {
+	m.mu.RLock()
+	a := m.auths[id]
+	if a == nil {
+		m.mu.RUnlock()
+		return false
+	}
+	job := &refreshJob{id: id, epoch: a.RegistrationEpoch, version: a.CredentialVersion, availability: a.availabilityEpoch}
+	m.mu.RUnlock()
+	return m.reserveRefreshJob(job, now)
+}
+
+func (m *Manager) reserveRefreshJob(job *refreshJob, now time.Time) bool {
+	id := job.id
 	m.mu.Lock()
 	auth, ok := m.auths[id]
-	if !ok || auth == nil || auth.Disabled || auth.Status == StatusDisabled || auth.RequiresSignIn() || auth.AuthKind() == AuthKindAPIKey || m.claudeRefreshUnavailable(auth) {
+	if !ok || !job.matches(auth) || auth.Disabled || auth.Status == StatusDisabled || auth.RequiresSignIn() || auth.AuthKind() == AuthKindAPIKey || m.claudeRefreshUnavailable(auth) {
 		m.mu.Unlock()
 		return false
 	}
@@ -394,7 +407,9 @@ func (m *Manager) markRefreshPending(id string, now time.Time) bool {
 		m.mu.Unlock()
 		return false
 	}
-	auth.NextRefreshAfter = now.Add(refreshPendingBackoff)
+	job.until = now.Add(refreshPendingBackoff)
+	auth.NextRefreshAfter = job.until
+	auth.pendingRefresh = job
 	auth.Generation++
 	auth.UpdatedAt = now
 	m.auths[id] = auth
@@ -548,6 +563,10 @@ func (m *Manager) refreshAuth(ctx context.Context, id string) {
 // failedAccessToken lets concurrent callers reuse a refresh that already replaced the
 // access token that produced the unauthorized response.
 func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessToken string, expectedEpoch ...uint64) (*Auth, error) {
+	return m.refreshWithJob(ctx, id, failedAccessToken, nil, expectedEpoch...)
+}
+
+func (m *Manager) refreshWithJob(ctx context.Context, id, failedAccessToken string, job *refreshJob, expectedEpoch ...uint64) (*Auth, error) {
 	if m == nil {
 		return nil, errors.New("auth manager is nil")
 	}
@@ -606,6 +625,24 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 	if m.claudeRefreshUnavailable(auth) {
 		return nil, errors.New("claude credential has no refresh token")
 	}
+	if job != nil {
+		// Commit dispatch under the credential lock. Only unstarted jobs
+		// release their pending deadline when canceled.
+		m.mu.Lock()
+		current := m.auths[id]
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
+		if !job.matches(current) || current.pendingRefresh != job || !current.NextRefreshAfter.Equal(job.until) ||
+			!job.matches(auth) || current.Disabled || current.Status == StatusDisabled || current.RequiresSignIn() {
+			m.mu.Unlock()
+			return nil, errors.New("queued credential refresh superseded")
+		}
+		current.pendingRefresh = nil
+		auth.pendingRefresh = nil
+		m.mu.Unlock()
+	}
 	base := auth.Clone()
 	updated, err := exec.Refresh(ctx, base.Clone())
 	if err != nil && errors.Is(err, context.Canceled) {
@@ -626,6 +663,7 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 				m.mu.Unlock()
 				return nil, err
 			}
+			current.pendingRefresh = nil
 			current.Generation++
 			current.UpdatedAt = now
 			if requiresSignIn {

@@ -49,7 +49,7 @@ func TestDisabledAuthLeavesRefreshScheduleAndCanReenable(t *testing.T) {
 				t.Error("disabled credential marked pending")
 			}
 			for len(loop.jobs) > 0 {
-				m.refreshAuth(ctx, <-loop.jobs)
+				loop.processJob(ctx, <-loop.jobs)
 			}
 			if exec.refreshCalls.Load() != 0 {
 				t.Fatal("disabled token refreshed")
@@ -65,8 +65,8 @@ func TestDisabledAuthLeavesRefreshScheduleAndCanReenable(t *testing.T) {
 			}
 			loop.handleDueAuth(ctx, future, saved.ID)
 			select {
-			case id := <-loop.jobs:
-				m.refreshAuth(ctx, id)
+			case job := <-loop.jobs:
+				loop.processJob(ctx, job)
 			default:
 				t.Fatal("reenabled auth has no refresh job")
 			}
