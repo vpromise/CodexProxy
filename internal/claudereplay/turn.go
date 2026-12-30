@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	sigcompat "github.com/router-for-me/CLIProxyAPI/v7/internal/signature"
 	log "github.com/sirupsen/logrus"
@@ -26,12 +27,13 @@ type responseTurnKey struct{}
 
 // Turn belongs to one upstream attempt. It becomes readable after completion.
 type Turn struct {
-	store    *Store
-	scope    Scope
-	id       string
-	prefix   string
-	messages int
-	restored bool
+	store           *Store
+	scope           Scope
+	id              string
+	prefix          string
+	messages        int
+	restored        bool
+	dateGeneratedAt time.Time
 }
 
 type claim struct {
@@ -41,8 +43,9 @@ type claim struct {
 }
 
 type references struct {
-	claims map[string][]claim
-	calls  []string
+	dateSource string
+	claims     map[string][]claim
+	calls      []string
 }
 
 func (r references) hasActiveClaim() bool {
@@ -58,6 +61,12 @@ func (r references) hasActiveClaim() bool {
 
 // Prepare builds a replay plan after request translation and before dispatch.
 func (s *Store) Prepare(ctx context.Context, scope Scope, original, body []byte) ([]byte, *Turn, error) {
+	return s.PrepareWithDate(ctx, scope, original, body, time.Time{}, nil)
+}
+
+// PrepareWithDate accepts only the executor's own injection time and renderer.
+// A zero time leaves native and caller-supplied messages untouched.
+func (s *Store) PrepareWithDate(ctx context.Context, scope Scope, original, body []byte, at time.Time, render func(time.Time) string) ([]byte, *Turn, error) {
 	if !s.enabled(scope) {
 		return body, nil, nil
 	}
@@ -74,11 +83,24 @@ func (s *Store) Prepare(ctx context.Context, scope Scope, original, body []byte)
 		return nil, nil, err
 	}
 	parts := messages.Array()
-	prepared, digest, err := s.restore(body, parts, scope, refs, records)
+	candidate, generated, source := s.replayDate(body, parts, scope, refs, records, at, render)
+	refs.dateSource = source
+	if !bytes.Equal(candidate, body) {
+		parts = gjson.GetBytes(candidate, "messages").Array()
+	}
+	prepared, digest, err := s.restore(candidate, parts, scope, refs, records)
+	if err != nil && source != "" && !refs.hasActiveClaim() {
+		// Bare tool IDs are hints. If the complete history cannot validate the
+		// candidate, retry local matching on the original bytes only.
+		refs.dateSource = ""
+		generated = time.Time{}
+		prepared, digest, err = s.restore(body, messages.Array(), scope, refs, records)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-	return prepared, &Turn{store: s, scope: scope, id: newID(), prefix: digest, messages: len(parts), restored: len(records) != 0 && !bytes.Equal(body, prepared)}, nil
+	return prepared, &Turn{store: s, scope: scope, id: newID(), prefix: digest, messages: len(parts),
+		dateGeneratedAt: generated, restored: len(records) != 0 && !bytes.Equal(body, prepared)}, nil
 }
 
 func (s *Store) readReferences(scope Scope, input gjson.Result) (references, error) {
@@ -168,6 +190,9 @@ func (s *Store) restore(body []byte, messages []gjson.Result, scope Scope, refs 
 	binding := s.binding(scope)
 	byPosition := make(map[int][]record)
 	required := make(map[string]bool)
+	if refs.dateSource != "" {
+		required[refs.dateSource] = true
+	}
 	for id, claims := range refs.claims {
 		for _, item := range claims {
 			if item.active {
@@ -474,7 +499,7 @@ func (t *Turn) Complete(ctx context.Context, content []byte) {
 	}
 	value := record{
 		ID: base64.RawURLEncoding.EncodeToString([]byte(t.id)), Binding: t.store.binding(t.scope),
-		Prefix: t.prefix, MessageCount: t.messages, Content: json.RawMessage(content),
+		Prefix: t.prefix, MessageCount: t.messages, DateGeneratedAt: t.dateGeneratedAt, Content: json.RawMessage(content),
 	}
 	if err := t.store.save(ctx, t.scope, t.id, value, calls); err != nil && ctx.Err() == nil {
 		log.Warn("Claude replay record write failed")

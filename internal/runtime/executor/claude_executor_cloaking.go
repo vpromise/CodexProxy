@@ -1483,7 +1483,7 @@ func applyCloaking(
 	confirmedClaudeCode bool,
 	cchSigning bool,
 ) ([]byte, bool, error) {
-	return applyCloakingInternal(ctx, cfg, auth, payload, apiKey, confirmedClaudeCode, cchSigning, true, false, false)
+	return applyCloakingInternal(ctx, cfg, auth, payload, apiKey, confirmedClaudeCode, cchSigning, true, false, false, nil)
 }
 
 func applyCloakingInternal(
@@ -1496,6 +1496,7 @@ func applyCloakingInternal(
 	cchSigning bool,
 	obfuscateSensitiveWords bool,
 	nativePrefix, callerManaged bool,
+	dateGeneratedAt *time.Time,
 ) ([]byte, bool, error) {
 	policy, settings := resolveClaudeWirePolicy(cfg, auth, apiKey, confirmedClaudeCode)
 	// Auto may keep a native caller's cache prefix verbatim. Final OAuth
@@ -1542,6 +1543,10 @@ func applyCloakingInternal(
 		}
 	}
 
+	now := claudeCodeCurrentTime(cfg, auth)
+	if dateGeneratedAt != nil {
+		*dateGeneratedAt = now
+	}
 	payload = checkSystemInstructionsWithSigningModeAt(
 		ctx,
 		payload,
@@ -1550,7 +1555,7 @@ func applyCloakingInternal(
 		billingVersion,
 		"cli",
 		workload,
-		claudeCodeCurrentTime(cfg, auth),
+		now,
 		isSubagent,
 		prevReq,
 		promptID,

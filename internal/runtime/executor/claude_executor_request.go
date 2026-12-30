@@ -37,15 +37,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func (e *ClaudeExecutor) prepareResponsesReplay(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, baseURL string, body []byte) ([]byte, *claudereplay.Turn, error) {
+func (e *ClaudeExecutor) prepareResponsesReplay(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, baseURL string, body []byte, dateGeneratedAt time.Time) ([]byte, *claudereplay.Turn, error) {
 	if e.responsesReplay == nil || opts.SourceFormat != sdktranslator.FormatOpenAIResponse ||
 		cliproxyexecutor.ResponseFormatOrSource(opts) != sdktranslator.FormatOpenAIResponse {
 		return body, nil, nil
 	}
 	caller, pool, account := cliproxyauth.AccessScopeFromContext(ctx).ClaudeReplayOwner(auth)
-	return e.responsesReplay.Prepare(ctx, claudereplay.Scope{
+	return e.responsesReplay.PrepareWithDate(ctx, claudereplay.Scope{
 		Caller: caller, Pool: pool, Account: account, Endpoint: strings.TrimRight(baseURL, "/"), Model: gjson.GetBytes(body, "model").String(),
-	}, req.Payload, body)
+	}, req.Payload, body, dateGeneratedAt, claudeCodeCurrentDateReminder)
 }
 
 const (

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/thinking"
@@ -130,6 +131,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 	bodyBeforeCloaking := body
 	isProbeOrHelper := helps.IsClaudeProbeOrHelperRequest(bodyBeforeCloaking)
 	var cloaked bool
+	var dateGeneratedAt time.Time
 	if !nativeWire {
 		body, cloaked, err = applyCloakingInternal(
 			ctx,
@@ -142,6 +144,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			false,
 			nativeAnthropic && (blockCacheSingleTurn || helps.ClaudeModelChecksThinkingPrefix(req, upstreamModel)),
 			callerCache,
+			&dateGeneratedAt,
 		)
 		if err != nil {
 			return nil, err
@@ -326,7 +329,7 @@ func (e *ClaudeExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.A
 			return nil, errThread
 		}
 	}
-	bodyForUpstream, responsesReplay, errReplay := e.prepareResponsesReplay(ctx, auth, req, opts, baseURL, bodyForUpstream)
+	bodyForUpstream, responsesReplay, errReplay := e.prepareResponsesReplay(ctx, auth, req, opts, baseURL, bodyForUpstream, dateGeneratedAt)
 	if errReplay != nil {
 		return nil, errReplay
 	}

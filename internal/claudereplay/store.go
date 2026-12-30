@@ -66,11 +66,12 @@ type Scope struct {
 }
 
 type record struct {
-	ID           string          `json:"id"`
-	Binding      string          `json:"binding"`
-	Prefix       string          `json:"prefix"`
-	MessageCount int             `json:"message_count"`
-	Content      json.RawMessage `json:"content"`
+	DateGeneratedAt time.Time       `json:"date_generated_at,omitzero"`
+	ID              string          `json:"id"`
+	Binding         string          `json:"binding"`
+	Prefix          string          `json:"prefix"`
+	MessageCount    int             `json:"message_count"`
+	Content         json.RawMessage `json:"content"`
 }
 
 // OpenFromEnv enables replay only for the explicitly listed Claude pools.
