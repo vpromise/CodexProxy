@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -73,6 +74,7 @@ type responsesSSEFramer struct {
 	failureEvent         string
 	isCodexClient        bool
 	dataFrames           int
+	sequence             responsesSequence
 }
 
 func (f *responsesSSEFramer) WriteChunk(w io.Writer, chunk []byte) {
@@ -244,6 +246,50 @@ func (f *responsesSSEFramer) writeFrame(w io.Writer, frame []byte) {
 	}
 }
 
+// responsesSequence accounts only for numbered events removed from a
+// standard client's stream. Preserve the starting number and unrelated gaps.
+type responsesSequence struct {
+	seen          bool
+	last, dropped int64
+}
+
+func (s *responsesSequence) shifted(payload []byte, event string, hidden bool) (int64, bool) {
+	if event == "response.created" {
+		*s = responsesSequence{}
+	}
+	field := gjson.GetBytes(payload, "sequence_number")
+	if field.Type != gjson.Number {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(field.Raw, 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	if s.seen && n <= s.last {
+		// Duplicate or restarted numbering cannot prove a gap.
+		s.dropped = 0
+	} else if hidden && s.seen && n-s.last == 1 {
+		s.dropped++
+	}
+	s.last, s.seen = n, true
+	if hidden || s.dropped == 0 {
+		return 0, false
+	}
+	return n - s.dropped, true
+}
+
+func (s *responsesSequence) observe(payload []byte, event string, hidden bool) []byte {
+	n, ok := s.shifted(payload, event, hidden)
+	if !ok {
+		return payload
+	}
+	adjusted, err := sjson.SetBytes(payload, "sequence_number", n)
+	if err != nil {
+		return payload
+	}
+	return adjusted
+}
+
 // shouldFilterPrivateEvent applies only after checking for upstream errors.
 func (f *responsesSSEFramer) shouldFilterPrivateEvent(streamEvent, payloadType string) bool {
 	for _, name := range []string{streamEvent, payloadType} {
@@ -293,7 +339,12 @@ func (f *responsesSSEFramer) repairFrame(frame []byte) []byte {
 		f.lastEvent = sanitizeResponsesStreamEventName(eventType)
 		return f.repairErrorPayload(payload)
 	}
-	if f.shouldFilterPrivateEvent(streamEvent, payloadType) {
+	hidden := f.shouldFilterPrivateEvent(streamEvent, payloadType)
+	original := payload
+	if !f.isCodexClient {
+		payload = f.sequence.observe(payload, eventType, hidden)
+	}
+	if hidden {
 		return nil
 	}
 	f.dataFrames++
@@ -311,10 +362,10 @@ func (f *responsesSSEFramer) repairFrame(frame []byte) []byte {
 	case "response.output_item.done":
 		f.recordOutputItem(payload)
 	case "response.completed":
-		repaired := f.repairCompletedPayload(payload)
-		if !bytes.Equal(repaired, payload) {
-			return responsesSSEFrameWithData(frame, repaired)
-		}
+		payload = f.repairCompletedPayload(payload)
+	}
+	if !bytes.Equal(payload, original) {
+		return responsesSSEFrameWithData(frame, payload)
 	}
 	return frame
 }
@@ -332,6 +383,12 @@ func responsesSSEPayloadErrorMessage(payload []byte) *interfaces.ErrorMessage {
 }
 
 func (f *responsesSSEFramer) repairErrorPayload(payload []byte) []byte {
+	seq := 0
+	if !f.isCodexClient && f.sequence.dropped > 0 {
+		if n, ok := f.sequence.shifted(payload, "error", false); ok && int64(int(n)) == n {
+			seq = int(n)
+		}
+	}
 	errMsg := responsesSSEPayloadErrorMessage(payload)
 	status := errMsg.StatusCode
 	f.terminalError = errMsg
@@ -346,7 +403,7 @@ func (f *responsesSSEFramer) repairErrorPayload(payload []byte) []byte {
 	f.terminalEvent = failureEvent
 	errText := responsesStreamErrorText(errMsg, status)
 	if failureEvent == "response.failed" {
-		chunk := handlers.BuildOpenAIResponsesStreamFailedChunk(status, errText, 0)
+		chunk := handlers.BuildOpenAIResponsesStreamFailedChunk(status, errText, seq)
 		// Preserve useful partial output and usage, but replace only the error
 		// with its sanitized form. Never truncate the whole response envelope.
 		if isResponseFailedPayload && gjson.GetBytes(payload, "response").IsObject() {
@@ -366,7 +423,7 @@ func (f *responsesSSEFramer) repairErrorPayload(payload []byte) []byte {
 		}
 		return []byte(fmt.Sprintf("event: response.failed\ndata: %s\n\n", chunk))
 	}
-	chunk := handlers.BuildOpenAIResponsesStreamErrorChunk(status, errText, 0)
+	chunk := handlers.BuildOpenAIResponsesStreamErrorChunk(status, errText, seq)
 	return []byte(fmt.Sprintf("event: error\ndata: %s\n\n", chunk))
 }
 
@@ -1010,7 +1067,7 @@ const (
 )
 
 var (
-	responsesStreamSensitiveValuePattern = regexp.MustCompile(`(?i)((?:"?(?:api[_-]?key|access[_-]?token|token|authorization|secret)"?)\s*[=:]\s*"?)([^\s"&,;}]+)`)
+	responsesStreamSensitiveValuePattern = regexp.MustCompile(`(?i)((?:"?(?:api[_-]?key|access[_-]?token|token|authorization|secret)"?)\s*[=:]\s*"?(?:Bearer\s+)?)([^\s"&,;}]+)`)
 	responsesStreamBearerPattern         = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+`)
 )
 
@@ -1190,6 +1247,9 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesStream(c *gin.Context, flush
 			return
 		}
 		chunk := handlers.BuildOpenAIResponsesStreamErrorChunk(status, errText, 0)
+		if framer.sequence.dropped > 0 {
+			chunk = framer.sequence.observe(chunk, "error", false)
+		}
 		framer.writeErr = writeResponsesSSEChunk(c.Writer, []byte(fmt.Sprintf("\nevent: error\ndata: %s\n\n", chunk)))
 	}
 

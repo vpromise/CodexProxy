@@ -777,8 +777,9 @@ func TestForwardResponsesStreamSanitizesLastEventDiagnostic(t *testing.T) {
 
 func TestForwardResponsesStreamSanitizesPayloadErrorsAndStopsAtFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		frame string
+		name           string
+		frame          string
+		failedEnvelope bool
 	}{
 		{
 			name:  "event error with payload type",
@@ -787,6 +788,15 @@ func TestForwardResponsesStreamSanitizesPayloadErrorsAndStopsAtFailure(t *testin
 		{
 			name:  "typed nested error",
 			frame: "data: {\"type\":\"provider.error\",\"error\":{\"code\":\"failed\",\"message\":\"token=payload-secret\"}}\n\n",
+		},
+		{
+			name:           "authorization bearer in failure",
+			failedEnvelope: true,
+			frame:          `data: {"type":"response.failed","response":{"error":{"code":"failed","message":"Authorization: Bearer payload-secret"}}}` + "\n\n",
+		},
+		{
+			name:  "explicit error overrides content filter",
+			frame: "event: error\n" + `data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"error":{"code":"blocked","message":"authorization=bEaReR payload-secret"}}}` + "\n\n",
 		},
 		{
 			name:  "top level error fields",
@@ -839,7 +849,7 @@ func TestForwardResponsesStreamSanitizesPayloadErrorsAndStopsAtFailure(t *testin
 					t.Fatalf("payload error leaked or accepted later completion: %q", body)
 				}
 				wantEvent := "error"
-				if userAgent == "Codex Desktop/26.803.41515" {
+				if userAgent == "Codex Desktop/26.803.41515" || tc.failedEnvelope {
 					wantEvent = "response.failed"
 				}
 				if strings.Count(body, "event: "+wantEvent) != 1 || !strings.Contains(body, "[REDACTED]") {

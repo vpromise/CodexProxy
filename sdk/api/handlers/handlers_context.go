@@ -100,6 +100,13 @@ func (h *BaseAPIHandler) PrepareStreamModelRoute(ctx context.Context, handlerTyp
 	return ctx, hasOverride
 }
 
+// PreparedStreamUsesPluginExecutor reports whether the resolved route bypasses
+// the provider transport. Do not run the model router again for prewarm.
+func PreparedStreamUsesPluginExecutor(ctx context.Context) bool {
+	decision, ok := preparedModelRouteFromContext(ctx, "")
+	return ok && strings.TrimSpace(decision.ExecutorPluginID) != ""
+}
+
 func preparedModelRouteFromContext(ctx context.Context, skipRouterPluginID string) (modelRouteDecision, bool) {
 	// A host.model.execute_stream callback is a nested execution. Its caller is
 	// excluded from model routing, so an outer prepared route cannot be reused:

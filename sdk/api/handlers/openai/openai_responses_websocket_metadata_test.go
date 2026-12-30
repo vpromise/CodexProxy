@@ -26,11 +26,11 @@ type websocketMetadataExecutor struct {
 func (*websocketMetadataExecutor) ExecuteStream(context.Context, *coreauth.Auth, coreexecutor.Request, coreexecutor.Options) (*coreexecutor.StreamResult, error) {
 	chunks := make(chan coreexecutor.StreamChunk, 5)
 	for _, payload := range []string{
-		`data: {"type":"response.created","response":{"id":"resp-1"}}`,
-		`data: {"type":"codex.response.metadata","headers":{"x-turn-state":"turn-1"}}`,
-		`data: {"type":"response.metadata","metadata":{"openai_chatgpt_moderation_metadata":{"prompt":{}}}}`,
-		`data: {"type":"response.subscription_usage","subscription":{"tier":"private"}}`,
-		`data: {"type":"response.completed","response":{"id":"resp-1","output":[]}}`,
+		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp-1"}}`,
+		`data: {"type":"codex.response.metadata","sequence_number":1,"headers":{"x-turn-state":"turn-1"}}`,
+		`data: {"type":"response.metadata","sequence_number":2,"metadata":{"openai_chatgpt_moderation_metadata":{"prompt":{}}}}`,
+		`data: {"type":"response.subscription_usage","sequence_number":3,"subscription":{"tier":"private"}}`,
+		`data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp-1","output":[]}}`,
 	} {
 		chunks <- coreexecutor.StreamChunk{Payload: []byte(payload)}
 	}
@@ -103,6 +103,9 @@ func TestResponsesWebsocketFiltersModerationMetadataForStandardClients(t *testin
 					t.Fatalf("read websocket: %v; events: %v", errRead, gotTypes)
 				}
 				eventType := gjson.GetBytes(payload, "type").String()
+				if seq := gjson.GetBytes(payload, "sequence_number"); seq.Type != gjson.Number || seq.Int() != int64(len(gotTypes)) {
+					t.Fatalf("expected sequence %d, got %s", len(gotTypes), payload)
+				}
 				gotTypes = append(gotTypes, eventType)
 				if eventType == "error" {
 					t.Fatalf("unexpected error event: %s", payload)

@@ -285,33 +285,48 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 	requestLogEnabled := h != nil && h.Cfg != nil && h.Cfg.RequestLog
 	wsTimelineLog := newWebsocketTimelineLog(requestLogEnabled, websocketTimelineSourceFromContext(c))
 
-	wsDone := make(chan struct{})
-	defer close(wsDone)
-
-	if h != nil && h.AuthManager != nil {
+	// Retire the watcher before closing its session. A disconnect from the
+	// previous transport must never terminate a local prewarm or its follow-up.
+	var disconnectStop chan struct{}
+	var disconnectWatcher sync.WaitGroup
+	stopDisconnectWatcher := func() {
+		if disconnectStop != nil {
+			close(disconnectStop)
+			disconnectStop = nil
+			disconnectWatcher.Wait()
+		}
+	}
+	startDisconnectWatcher := func() {
+		if h == nil || h.AuthManager == nil {
+			return
+		}
 		type upstreamDisconnectSubscriber interface {
 			UpstreamDisconnectChan(sessionID string) <-chan error
 		}
-		exec, ok := h.AuthManager.Executor("codex")
-		if ok && exec != nil {
-			if subscriber, okSubscriber := exec.(upstreamDisconnectSubscriber); okSubscriber && subscriber != nil {
-				disconnectCh := subscriber.UpstreamDisconnectChan(passthroughSessionID)
-				if disconnectCh != nil {
-					go func() {
-						select {
-						case <-wsDone:
-							return
-						case disconnectErr := <-disconnectCh:
-							writer.closeForUpstreamDisconnect(disconnectErr)
-						}
-					}()
-				}
-			}
+		exec, _ := h.AuthManager.Executor("codex")
+		subscriber, ok := exec.(upstreamDisconnectSubscriber)
+		if !ok || subscriber == nil {
+			return
 		}
+		disconnect := subscriber.UpstreamDisconnectChan(passthroughSessionID)
+		if disconnect == nil {
+			return
+		}
+		stop := make(chan struct{})
+		disconnectStop = stop
+		disconnectWatcher.Go(func() {
+			select {
+			case <-stop:
+			case err := <-disconnect:
+				writer.closeForUpstreamDisconnect(err)
+			}
+		})
 	}
+	startDisconnectWatcher()
 
 	var wsTerminateErr error
 	defer func() {
+		stopDisconnectWatcher()
 		releaseResponsesWebsocketToolCaches(downstreamSessionKey)
 		if wsTerminateErr != nil {
 			appendWebsocketTimelineDisconnect(wsTimelineLog, wsTerminateErr, time.Now())
@@ -557,7 +572,7 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		var updatedLastRequest []byte
 		var errMsg *interfaces.ErrorMessage
 		previousResponseID := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String())
-		isPrewarm := !useUpstreamWebsocketPassthrough && shouldHandleResponsesWebsocketPrewarmLocally(payload, false)
+		isPrewarm := (!useUpstreamWebsocketPassthrough || handlers.PreparedStreamUsesPluginExecutor(executionParent)) && shouldHandleResponsesWebsocketPrewarmLocally(payload, false)
 		if pendingPrewarmID != "" && previousResponseID != "" {
 			if previousResponseID != pendingPrewarmID {
 				errMsg = responsesWebsocketPreviousResponseNotFoundError()
@@ -573,7 +588,11 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 				}
 			} else {
 				// No parent reference means a self-contained replacement, not a delta.
-				requestJSON, updatedLastRequest, errMsg = normalizeResponseCreateRequest(normalizeResponseTranscriptReplacement(payload, lastRequest))
+				replacement := normalizeResponseTranscriptReplacement(payload, lastRequest)
+				if isPrewarm && requestModelName != "" && !gjson.GetBytes(replacement, "model").Exists() {
+					replacement, _ = sjson.SetBytes(replacement, "model", requestModelName)
+				}
+				requestJSON, updatedLastRequest, errMsg = normalizeResponseCreateRequest(replacement)
 			}
 		} else if nativeWebsocketPassthrough {
 			requestJSON, errMsg = normalizeResponsesWebsocketPassthroughRequest(payload, requestModelName)
@@ -616,6 +635,14 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		requestJSON = h.prepareCodexMultiAgentV2Tools(c, requestJSON)
 
 		if isPrewarm {
+			if upstreamMode == responsesWebsocketUpstreamModeWS || upstreamWebsocketAuthID != "" {
+				stopDisconnectWatcher()
+				h.AuthManager.CloseExecutionSession(passthroughSessionID)
+				startDisconnectWatcher()
+				upstreamWebsocketAuthID = ""
+				upstreamMode = responsesWebsocketUpstreamModeUnknown
+			}
+			passthroughModelName = ""
 			if updated, errDelete := sjson.DeleteBytes(requestJSON, "generate"); errDelete == nil {
 				requestJSON = updated
 			}

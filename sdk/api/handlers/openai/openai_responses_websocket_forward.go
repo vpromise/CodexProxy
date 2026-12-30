@@ -42,6 +42,8 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 	}
 	toolCacheTurn := opts.toolCacheTurn
 	completed := false
+	var sequence responsesSequence
+	native := isCodexResponsesClientRequest(c)
 	completedOutput := []byte("[]")
 	completedResponseID := ""
 	outputItemsByIndex := make(map[int64][]byte)
@@ -130,8 +132,12 @@ func (h *OpenAIResponsesAPIHandler) forwardResponsesWebsocket(
 			for i := range payloads {
 				collectResponsesWebsocketOutputItem(payloads[i], outputItemsByIndex, &outputItemsFallback)
 				eventType := gjson.GetBytes(payloads[i], "type").String()
-				if eventType == "response.metadata" && !isCodexResponsesClientRequest(c) && !responsesSSEPayloadHasError(payloads[i]) {
-					continue
+				if !native {
+					hidden := eventType == "response.metadata" && !responsesSSEPayloadHasError(payloads[i])
+					payloads[i] = sequence.observe(payloads[i], eventType, hidden)
+					if hidden {
+						continue
+					}
 				}
 				if isResponsesWebsocketCompletionEvent(eventType) && (opts.preserveCompletionOutput == nil || !opts.preserveCompletionOutput()) {
 					payloads[i] = restoreResponsesWebsocketCompletionOutput(payloads[i], outputItemsByIndex, outputItemsFallback)
