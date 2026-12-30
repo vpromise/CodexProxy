@@ -90,8 +90,13 @@ func TestCodexRemovalKeepsOtherActiveWebsocket(t *testing.T) {
 }
 
 func TestCodexRemovalDuringDial(t *testing.T) {
-	for _, remove := range []string{"old", "new"} {
-		t.Run(remove, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, remove string
+		reject       bool
+	}{
+		{"old", "old", false}, {"new", "new", false}, {"removed during rejected handshake", "new", true}, {"unrelated removal preserves rejection", "old", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			m := coreauth.NewManager(nil, nil, nil)
 			e := NewCodexAutoExecutor(nil)
 			e.wsExec.store = &codexWebsocketSessionStore{}
@@ -107,7 +112,11 @@ func TestCodexRemovalDuringDial(t *testing.T) {
 			u := websocket.Upgrader{}
 			done := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				m.Remove(r.Context(), remove)
+				m.Remove(r.Context(), tc.remove)
+				if tc.reject {
+					w.WriteHeader(http.StatusUpgradeRequired)
+					return
+				}
 				c, err := u.Upgrade(w, r, nil)
 				if err != nil {
 					t.Error(err)
@@ -118,13 +127,23 @@ func TestCodexRemovalDuringDial(t *testing.T) {
 			}))
 			defer server.Close()
 			defer close(done)
-			conn, closer, _, err := e.wsExec.ensureUpstreamConn(t.Context(), &coreauth.Auth{ID: "new", Provider: "codex"}, s, "new", "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			conn, closer, resp, err := e.wsExec.ensureUpstreamConn(t.Context(), &coreauth.Auth{ID: "new", Provider: "codex"}, s, "new", "ws"+strings.TrimPrefix(server.URL, "http"), nil)
 			if closer != nil {
 				defer closer.Close()
 			}
-			if remove == "new" {
+			if resp != nil {
+				defer closeHTTPResponseBody(resp, "test handshake")
+			}
+			if tc.remove == "new" {
+				if resp != nil {
+					t.Fatalf("removed account leaked handshake status %d", resp.StatusCode)
+				}
 				if conn != nil || !errors.Is(err, context.Canceled) {
 					t.Fatalf("removed account completed dial: %v", err)
+				}
+			} else if tc.reject {
+				if err == nil || resp == nil || resp.StatusCode != http.StatusUpgradeRequired {
+					t.Fatalf("lost genuine handshake rejection: %v", err)
 				}
 			} else if err != nil || conn == nil || e.wsExec.getOrCreateSession("session") != s {
 				t.Fatalf("new account lost during old removal: %v", err)

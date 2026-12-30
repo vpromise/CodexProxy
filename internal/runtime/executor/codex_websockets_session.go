@@ -740,15 +740,18 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	}
 
 	conn, closer, resp, errDial := e.dialCodexWebsocket(ctx, auth, wsURL, headers)
-	if errDial != nil {
-		return nil, closer, resp, errDial
-	}
-
 	sess.connMu.Lock()
 	if sess.authRemoved {
 		sess.connMu.Unlock()
+		// The caller interprets a handshake response as authoritative, even
+		// on error. A late 426 must not trigger HTTP fallback after removal.
+		closeHTTPResponseBody(resp, "codex websockets executor: close retired handshake")
 		_ = closer.Close()
-		return nil, nil, resp, context.Canceled
+		return nil, nil, nil, context.Canceled
+	}
+	if errDial != nil {
+		sess.connMu.Unlock()
+		return nil, closer, resp, errDial
 	}
 	if sess.conn != nil {
 		previous := sess.conn
