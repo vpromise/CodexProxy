@@ -112,6 +112,13 @@ func (e *CodexAutoExecutor) CloseExecutionSession(sessionID string) {
 	e.wsExec.CloseExecutionSession(sessionID)
 }
 
+// CloseAuthExecutionSessions leaves unrelated Codex sessions running.
+func (e *CodexAutoExecutor) CloseAuthExecutionSessions(authID string) {
+	if e != nil && e.wsExec != nil {
+		e.wsExec.CloseAuthExecutionSessions(authID)
+	}
+}
+
 func (e *CodexAutoExecutor) UpstreamDisconnectChan(sessionID string) <-chan error {
 	if e == nil || e.wsExec == nil {
 		return nil

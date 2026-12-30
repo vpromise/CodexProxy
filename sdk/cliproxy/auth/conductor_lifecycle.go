@@ -427,7 +427,9 @@ func (m *Manager) RemoveWithPersistence(ctx context.Context, id string, remove f
 
 	if provider != "" {
 		if exec, ok := m.Executor(provider); ok && exec != nil {
-			if closer, okCloser := exec.(ExecutionSessionCloser); okCloser {
+			if closer, ok := exec.(interface{ CloseAuthExecutionSessions(string) }); ok && strings.EqualFold(provider, "codex") {
+				closer.CloseAuthExecutionSessions(id)
+			} else if closer, okCloser := exec.(ExecutionSessionCloser); okCloser {
 				closer.CloseExecutionSession(CloseAllExecutionSessionsID)
 			}
 		}

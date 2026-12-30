@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/router-for-me/CLIProxyAPI/v7/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher"
 	"github.com/router-for-me/CLIProxyAPI/v7/internal/watcher/synthesizer"
@@ -364,12 +363,7 @@ func (s *Service) applyCoreAuthRemoval(ctx context.Context, id string, expectedE
 		log.WithError(errRevoke).Error("cannot revoke removed pool account")
 		return
 	}
-	_ = s.coreManager.RemoveWithPersistence(ctx, id, func() error {
-		if strings.EqualFold(existing.Provider, "codex") {
-			executor.CloseCodexWebsocketSessionsForAuthID(id, "auth_removed")
-		}
-		return nil
-	}, existing.RegistrationEpoch)
+	_ = s.coreManager.RemoveWithPersistence(ctx, id, nil, existing.RegistrationEpoch)
 	s.syncPluginRuntime(ctx)
 }
 

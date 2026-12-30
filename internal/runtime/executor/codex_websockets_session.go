@@ -60,6 +60,7 @@ type codexWebsocketSession struct {
 	connCloser                *websocketConnectionCloser
 	wsURL                     string
 	authID                    string
+	authRemoved               bool // guarded by connMu, also fences in-flight dials
 	multiAgentV2OptimizedConn *websocket.Conn
 	lifecycleBindMu           sync.Mutex
 	lifecycle                 cliproxyexecutor.ExecutionLifecycle
@@ -495,7 +496,7 @@ func existingWebsocketSessionConn(sess *codexWebsocketSession, authID string, ws
 	sess.connMu.Lock()
 	conn := sess.conn
 	closer := sess.connCloser
-	matches := conn != nil && closer != nil &&
+	matches := !sess.authRemoved && conn != nil && closer != nil &&
 		strings.TrimSpace(sess.authID) == strings.TrimSpace(authID) &&
 		strings.TrimSpace(sess.wsURL) == strings.TrimSpace(wsURL) && sess.egressKey == egressKey
 	sess.connMu.Unlock()
@@ -516,12 +517,15 @@ func detachMismatchedWebsocketSessionConn(sess *codexWebsocketSession, authID st
 	}
 	sess.connMu.Lock()
 	defer sess.connMu.Unlock()
+	// Publish the new owner atomically with detaching the old connection.
+	// Removal during a handshake must see the account being dialed.
+	previousAuthID := sess.authID
+	sess.authID = authID
 	conn := sess.conn
-	if conn == nil || (strings.TrimSpace(sess.authID) == strings.TrimSpace(authID) && strings.TrimSpace(sess.wsURL) == strings.TrimSpace(wsURL) && sess.egressKey == egressKey) {
+	if conn == nil || (strings.TrimSpace(previousAuthID) == strings.TrimSpace(authID) && strings.TrimSpace(sess.wsURL) == strings.TrimSpace(wsURL) && sess.egressKey == egressKey) {
 		return nil, nil, "", "", nil
 	}
 
-	previousAuthID := sess.authID
 	previousWSURL := sess.wsURL
 	lifecycle := sess.lifecycle
 	closer := sess.connCloser
@@ -715,6 +719,10 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	}
 
 	sess.connMu.Lock()
+	if sess.authRemoved {
+		sess.connMu.Unlock()
+		return nil, nil, nil, context.Canceled
+	}
 	conn := sess.conn
 	closer := sess.connCloser
 	readerConn := sess.readerConn
@@ -737,6 +745,11 @@ func (e *CodexWebsocketsExecutor) ensureUpstreamConn(ctx context.Context, auth *
 	}
 
 	sess.connMu.Lock()
+	if sess.authRemoved {
+		sess.connMu.Unlock()
+		_ = closer.Close()
+		return nil, nil, resp, context.Canceled
+	}
 	if sess.conn != nil {
 		previous := sess.conn
 		previousCloser := sess.connCloser
@@ -1092,62 +1105,47 @@ func logCodexWebsocketDisconnectedWithLastEvent(sess *codexWebsocketSession, ses
 // CloseCodexWebsocketSessionsForAuthID closes all active Codex upstream websocket sessions
 // associated with the supplied auth ID.
 func CloseCodexWebsocketSessionsForAuthID(authID string, reason string) {
-	authID = strings.TrimSpace(authID)
-	if authID == "" {
+	globalCodexWebsocketSessionStore.closeAuthSessions(authID, reason)
+}
+
+// CloseAuthExecutionSessions targets the executor's own session store.
+func (e *CodexWebsocketsExecutor) CloseAuthExecutionSessions(authID string) {
+	if e == nil {
 		return
 	}
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
+	store := e.store
+	if store == nil {
+		store = globalCodexWebsocketSessionStore
+	}
+	store.closeAuthSessions(authID, "auth_removed")
+}
+
+func (store *codexWebsocketSessionStore) closeAuthSessions(authID, reason string) {
+	authID = strings.TrimSpace(authID)
+	if store == nil || authID == "" {
+		return
+	}
+	if strings.TrimSpace(reason) == "" {
 		reason = "auth_removed"
 	}
-
-	store := globalCodexWebsocketSessionStore
-	if store == nil {
-		return
-	}
-
-	type sessionItem struct {
-		sessionID string
-		sess      *codexWebsocketSession
-	}
-
+	// Check ownership and retire the same object in one critical section.
+	// Never wait for a turn or invoke a lifecycle callback under either lock.
+	var retired []*codexWebsocketSession
 	store.mu.Lock()
-	items := make([]sessionItem, 0, len(store.sessions))
-	for sessionID, sess := range store.sessions {
-		items = append(items, sessionItem{sessionID: sessionID, sess: sess})
-	}
-	store.mu.Unlock()
-
-	matches := make([]sessionItem, 0)
-	for i := range items {
-		sess := items[i].sess
+	for id, sess := range store.sessions {
 		if sess == nil {
 			continue
 		}
 		sess.connMu.Lock()
-		sessAuthID := strings.TrimSpace(sess.authID)
+		if strings.TrimSpace(sess.authID) == authID {
+			sess.authRemoved = true
+			delete(store.sessions, id)
+			retired = append(retired, sess)
+		}
 		sess.connMu.Unlock()
-		if sessAuthID == authID {
-			matches = append(matches, items[i])
-		}
-	}
-	if len(matches) == 0 {
-		return
-	}
-
-	toClose := make([]*codexWebsocketSession, 0, len(matches))
-	store.mu.Lock()
-	for i := range matches {
-		current, ok := store.sessions[matches[i].sessionID]
-		if !ok || current == nil || current != matches[i].sess {
-			continue
-		}
-		delete(store.sessions, matches[i].sessionID)
-		toClose = append(toClose, current)
 	}
 	store.mu.Unlock()
-
-	for i := range toClose {
-		closeCodexWebsocketSession(toClose[i], reason)
+	for _, sess := range retired {
+		closeCodexWebsocketSession(sess, reason)
 	}
 }
