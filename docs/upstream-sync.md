@@ -34,6 +34,19 @@ Public base `86df248446bde5746f7b9735e5dbb1e7d852f69b`. The first adaptation [41
 - `go test -race -count=1 -json` passed 2,529 top-level tests across sdk/translator, internal/registry, internal/logging, sdk/api/handlers/openai, internal/runtime/executor, internal/runtime/executor/helps, internal/modelconfig, internal/thinking, sdk/cliproxy/auth, internal/auth/claude, sdk/api/handlers and internal/thinking/provider/claude. Three allocation tests skipped under race and passed normally. External fixtures and PostgreSQL replay skipped in that run. A separate race run with PostgreSQL passed all four storage and cross-node tests. The classification, prompt isolation and concurrent device-pool tests passed 50 race repetitions.
 - Both main test commands used the existing `-skip '^TestClaudeStandardRoundTripper(BindsLocalIP|HTTPSProxyKeepsBindAndProxyTLS)$'` after confirming this host cannot bind 127.0.0.2. No new command exclusions. No live provider or deployment checks.
 
+### Mixed-version replay compatibility
+
+A separate local two-process diagnostic used a test-only overlay on TestClaudeResponsesReplayManagerCrossNode. It split the producer and consumer across the pre-sync base `86df24844` and final source `38c8def32`, keeping one synthetic upstream endpoint, the same replay scope and PostgreSQL store. Both stream-to-buffer and buffer-to-stream directions were exercised.
+
+| Producer and consumer | API key | Claude OAuth with generated billing metadata |
+| --- | --- | --- |
+| Base to base | Passed | Passed |
+| Final to final | Passed | Passed |
+| Base to final | Passed | Rejected with `claude_replay_unavailable` |
+| Final to base | Passed | Rejected with `claude_replay_unavailable` |
+
+The generated system prefix changed across versions. Replay requires the same canonical system and tools. The buffered-first mixed-version OAuth cases recorded zero follow-up upstream calls. Do not assume active OAuth tool continuations are portable across this boundary. Keep the originating version for active replay chains through completion or expiry (one-hour record TTL). The same limitation applies in reverse. A transparent migration would require a separately reviewed design preserving exact prefixes and owner checks. No live requests were used.
+
 ### Disposition by source
 
 The previous nine decisions through v8.1.35 remain resolved. Older K1–K6 and U1–U8 items carry forward outside the selected scope. Each discussion item stays outside this implementation. Test policy proposals independently against the existing credential version, signed routing, manual disablement and cancellation contracts. Keep changes independently revertible without rewriting stored credentials.
