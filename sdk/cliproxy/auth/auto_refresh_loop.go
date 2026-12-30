@@ -106,7 +106,7 @@ func (l *authAutoRefreshLoop) rebuild(now time.Time) {
 
 	l.manager.mu.RLock()
 	for id, auth := range l.manager.auths {
-		next, ok := nextRefreshCheckAt(now, auth, l.interval)
+		next, ok := l.manager.nextRefreshCheckAt(now, auth, l.interval)
 		if !ok {
 			continue
 		}
@@ -249,7 +249,7 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 		manager.mu.RUnlock()
 		return
 	}
-	next, shouldSchedule := nextRefreshCheckAt(now, auth, l.interval)
+	next, shouldSchedule := l.manager.nextRefreshCheckAt(now, auth, l.interval)
 	shouldRefresh := manager.shouldRefresh(auth, now)
 	exec := manager.executors[auth.Provider]
 	manager.mu.RUnlock()
@@ -272,7 +272,7 @@ func (l *authAutoRefreshLoop) handleDueAuth(ctx context.Context, now time.Time, 
 	if !manager.markRefreshPending(authID, now) {
 		manager.mu.RLock()
 		auth = manager.auths[authID]
-		next, shouldSchedule = nextRefreshCheckAt(now, auth, l.interval)
+		next, shouldSchedule = l.manager.nextRefreshCheckAt(now, auth, l.interval)
 		manager.mu.RUnlock()
 		if shouldSchedule {
 			l.upsert(authID, next)
@@ -298,7 +298,7 @@ func (l *authAutoRefreshLoop) applyDirty(now time.Time) {
 	for _, authID := range dirty {
 		l.manager.mu.RLock()
 		auth := l.manager.auths[authID]
-		next, ok := nextRefreshCheckAt(now, auth, l.interval)
+		next, ok := l.manager.nextRefreshCheckAt(now, auth, l.interval)
 		l.manager.mu.RUnlock()
 
 		if !ok {
@@ -353,6 +353,13 @@ func (l *authAutoRefreshLoop) remove(authID string) {
 	delete(l.index, authID)
 }
 
+func (m *Manager) nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time.Time, bool) {
+	if m.claudeRefreshUnavailable(auth) {
+		return time.Time{}, false
+	}
+	return nextRefreshCheckAt(now, auth, interval)
+}
+
 func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time.Time, bool) {
 	if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
 		return time.Time{}, false
@@ -376,6 +383,9 @@ func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time
 		return now.Add(interval), true
 	}
 
+	if strings.EqualFold(auth.Provider, "codex") && authHasRefreshCredential(auth) && authAccessToken(auth) == "" {
+		return now, true
+	}
 	lastRefresh := auth.LastRefreshedAt
 	if lastRefresh.IsZero() {
 		if ts, ok := authLastRefreshTimestamp(auth); ok {
@@ -388,10 +398,7 @@ func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time
 	if pref := authPreferredInterval(auth); pref > 0 {
 		candidates := make([]time.Time, 0, 2)
 		if hasExpiry && !expiry.IsZero() {
-			if !expiry.After(now) || expiry.Sub(now) <= pref {
-				return now, true
-			}
-			candidates = append(candidates, expiry.Add(-pref))
+			candidates = append(candidates, expiryRefreshDue(lastRefresh, expiry, pref))
 		}
 		if lastRefresh.IsZero() {
 			return now, true
@@ -415,11 +422,14 @@ func nextRefreshCheckAt(now time.Time, auth *Auth, interval time.Duration) (time
 		return time.Time{}, false
 	}
 	if hasExpiry && !expiry.IsZero() {
-		dueAt := expiry.Add(-*lead)
+		dueAt := expiryRefreshDue(lastRefresh, expiry, *lead)
 		if !dueAt.After(now) {
 			return now, true
 		}
 		return dueAt, true
+	}
+	if *lead <= 0 {
+		return time.Time{}, false
 	}
 	if !lastRefresh.IsZero() {
 		dueAt := lastRefresh.Add(*lead)

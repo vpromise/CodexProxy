@@ -239,7 +239,7 @@ func TestLifecycle_PersistenceRetryAfterRefreshBookkeeping(t *testing.T) {
 	store := &lifecycleFailOnceStore{memoryAuthTestStore: newMemoryAuthTestStore()}
 	m := NewManager(store, nil, nil)
 	base, err := m.Register(ctx, &Auth{ID: t.Name(), Provider: "claude", Status: StatusActive,
-		Metadata: map[string]any{"access_token": "original", "notes": "original"}})
+		Metadata: map[string]any{"access_token": "original", "refresh_token": "renewable-fixture", "notes": "original"}})
 	if err != nil {
 		t.Fatal(err)
 	}

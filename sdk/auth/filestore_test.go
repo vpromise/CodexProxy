@@ -458,3 +458,24 @@ func TestManagedCredentialLoadsStoredRouteBeforeWatcher(t *testing.T) {
 		}
 	}
 }
+
+func TestFileStoreRestoresRefreshTimestampOnRestart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "test.json"), []byte(`{"type":"claude","access_token":"fixture","last_refresh":null,"lastRefreshedAt":1735689600123}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for restart := 0; restart < 2; restart++ {
+		store := NewFileTokenStore()
+		store.SetBaseDir(dir)
+		entries, err := store.List(t.Context())
+		if err != nil || len(entries) != 1 || entries[0].LastRefreshedAt.UnixMilli() != 1735689600123 {
+			t.Fatalf("timestamp missing on load %d: %v", restart, err)
+		}
+		if restart == 0 {
+			entries[0].Metadata["note"] = "edited"
+			if _, err := store.Save(t.Context(), entries[0]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}

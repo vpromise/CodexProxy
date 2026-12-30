@@ -154,7 +154,7 @@ func (m *Manager) classifyStreamFailure(result Result, auth *Auth, err error) (R
 	return result, action, matched
 }
 
-func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, result Result, headers http.Header, first cliproxyexecutor.StreamChunk, remaining <-chan cliproxyexecutor.StreamChunk, aliasResult OAuthModelAliasResult, ephemeralResult bool, finishAttempt func()) *cliproxyexecutor.StreamResult {
+func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, result Result, headers http.Header, first cliproxyexecutor.StreamChunk, remaining <-chan cliproxyexecutor.StreamChunk, aliasResult OAuthModelAliasResult, ephemeralResult bool, finishAttempt func(), opts cliproxyexecutor.Options) *cliproxyexecutor.StreamResult {
 	out := make(chan cliproxyexecutor.StreamChunk)
 	streamStart := time.Now()
 	go func() {
@@ -209,6 +209,9 @@ func (m *Manager) wrapStreamResult(ctx context.Context, auth *Auth, result Resul
 			if chunk.Err != nil {
 				chunk.Err = scopeMethodError(auth, chunk.Err)
 				recordFailure(chunk.Err)
+				if !ephemeralResult && result.Provider == "codex" {
+					chunk.Err = m.terminalPoolReset(ctx, []string{result.Provider}, authSelectionModelFromOptions(opts, result.Model), opts, chunk.Err)
+				}
 				if send(chunk) && ephemeralResult {
 					// Home owns the selection until its source finishes or is canceled.
 					for ctx.Err() == nil {
@@ -443,7 +446,7 @@ func (m *Manager) executeStreamWithModelPool(ctx context.Context, executor Provi
 			cancelAttempt()
 			releaseAdmission()
 		}
-		return m.wrapStreamResult(ctx, auth.Clone(), baseResult(), streamResult.Headers, first, streamResult.Chunks, attemptAliasResult, ephemeralResult, finishAttempt), nil
+		return m.wrapStreamResult(ctx, auth.Clone(), baseResult(), streamResult.Headers, first, streamResult.Chunks, attemptAliasResult, ephemeralResult, finishAttempt, opts), nil
 	}
 	if lastErr == nil {
 		lastErr = &Error{Code: "auth_not_found", Message: "no upstream model available"}

@@ -58,7 +58,7 @@ func TestWrapStreamResultEmitsForceMappedTailOnce(t *testing.T) {
 	credential := &Auth{ID: "fixture", Provider: "codex", Status: StatusActive}
 	alias := OAuthModelAliasResult{ForceMapping: true, OriginalAlias: "local-alias"}
 	outcome := Result{AuthID: credential.ID, Provider: "codex", Model: "local-alias", RouteModel: "local-alias", AttemptStartedAt: time.Now()}
-	result := manager.wrapStreamResult(ctx, credential, outcome, nil, first, remaining, alias, false, func() {})
+	result := manager.wrapStreamResult(ctx, credential, outcome, nil, first, remaining, alias, false, func() {}, cliproxyexecutor.Options{})
 
 	var output strings.Builder
 	for {

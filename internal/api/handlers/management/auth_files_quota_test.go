@@ -66,3 +66,12 @@ func TestQuotaObservationPayloadExcludesCooldownState(t *testing.T) {
 		t.Fatalf("cooldown backoff leaked: %#v", payload)
 	}
 }
+
+func TestAuthEntryRefreshAliasFallback(t *testing.T) {
+	h := &Handler{}
+	a := &coreauth.Auth{ID: "runtime", Provider: "claude", Attributes: map[string]string{"runtime_only": "true"}, Metadata: map[string]any{"last_refresh": 0, "lastRefresh": int64(1735689600123)}}
+	entry := h.buildAuthFileEntry(a)
+	if ts, ok := entry["last_refresh"].(time.Time); !ok || ts.UnixMilli() != 1735689600123 {
+		t.Fatal("management entry missed valid timestamp")
+	}
+}

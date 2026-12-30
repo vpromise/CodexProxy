@@ -415,6 +415,7 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 	if disabled {
 		status = cliproxyauth.StatusDisabled
 	}
+	lastRefresh, _ := cliproxyauth.LastRefreshTimestampFromMetadata(metadata)
 	auth := &cliproxyauth.Auth{
 		ID:       id,
 		Provider: provider,
@@ -430,7 +431,7 @@ func (s *FileTokenStore) readAuthFiles(path, baseDir string) ([]*cliproxyauth.Au
 		Metadata:         metadata,
 		CreatedAt:        info.ModTime(),
 		UpdatedAt:        info.ModTime(),
-		LastRefreshedAt:  time.Time{},
+		LastRefreshedAt:  lastRefresh,
 		NextRefreshAfter: time.Time{},
 	}
 	// The managed control listener can be ready before the file watcher.

@@ -347,6 +347,7 @@ func (s *PostgresStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error) 
 		if email := strings.TrimSpace(valueAsString(metadata["email"])); email != "" {
 			attr["email"] = email
 		}
+		lastRefresh, _ := cliproxyauth.LastRefreshTimestampFromMetadata(metadata)
 		auth := &cliproxyauth.Auth{
 			ID:               normalizeAuthID(id),
 			Provider:         provider,
@@ -357,7 +358,7 @@ func (s *PostgresStore) List(ctx context.Context) ([]*cliproxyauth.Auth, error) 
 			Metadata:         metadata,
 			CreatedAt:        createdAt,
 			UpdatedAt:        updatedAt,
-			LastRefreshedAt:  time.Time{},
+			LastRefreshedAt:  lastRefresh,
 			NextRefreshAfter: time.Time{},
 		}
 		cliproxyauth.ApplyCustomHeadersFromMetadata(auth)

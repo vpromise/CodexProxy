@@ -147,7 +147,7 @@ func (m *Manager) shouldRefresh(a *Auth, now time.Time) bool {
 	if a == nil || a.Disabled || a.Status == StatusDisabled || a.AuthKind() == AuthKindAPIKey {
 		return false
 	}
-	if a.RequiresSignIn() || hasUnauthorizedAuthFailure(a) {
+	if a.RequiresSignIn() || hasUnauthorizedAuthFailure(a) || m.claudeRefreshUnavailable(a) {
 		return false
 	}
 	if !a.NextRefreshAfter.IsZero() && now.Before(a.NextRefreshAfter) {
@@ -157,48 +157,68 @@ func (m *Manager) shouldRefresh(a *Auth, now time.Time) bool {
 		return evaluator.ShouldRefresh(now, a)
 	}
 
-	lastRefresh := a.LastRefreshedAt
-	if lastRefresh.IsZero() {
-		if ts, ok := authLastRefreshTimestamp(a); ok {
-			lastRefresh = ts
-		}
-	}
+	next, ok := nextRefreshCheckAt(now, a, refreshCheckInterval)
+	return ok && !next.After(now)
+}
 
-	expiry, hasExpiry := a.ExpirationTime()
-
-	if interval := authPreferredInterval(a); interval > 0 {
-		if hasExpiry && !expiry.IsZero() {
-			if !expiry.After(now) {
-				return true
-			}
-			if expiry.Sub(now) <= interval {
-				return true
-			}
-		}
-		if lastRefresh.IsZero() {
-			return true
-		}
-		return now.Sub(lastRefresh) >= interval
-	}
-
-	provider := strings.ToLower(a.Provider)
-	lead := ProviderRefreshLead(provider, a.Runtime)
-	if lead == nil {
+func (m *Manager) claudeRefreshUnavailable(a *Auth) bool {
+	if a == nil || !strings.EqualFold(strings.TrimSpace(a.Provider), "claude") || m.HomeEnabled() {
 		return false
 	}
-	if *lead <= 0 {
-		if hasExpiry && !expiry.IsZero() {
-			return now.After(expiry)
-		}
+	if evaluator, ok := a.Runtime.(RefreshEvaluator); ok && evaluator != nil {
 		return false
 	}
-	if hasExpiry && !expiry.IsZero() {
-		return time.Until(expiry) <= *lead
+	return !authHasRefreshCredential(a)
+}
+
+// When a refresh leaves the new token inside its lead window, try again
+// halfway to expiry. Do not postpone a short-lived token beyond expiry.
+func expiryRefreshDue(last, expiry time.Time, lead time.Duration) time.Time {
+	due := expiry.Add(-lead)
+	if lead <= 0 || last.IsZero() || !expiry.After(last) || due.After(last) {
+		return due
 	}
-	if !lastRefresh.IsZero() {
-		return now.Sub(lastRefresh) >= *lead
+	remaining := expiry.Sub(last)
+	step := remaining / 2
+	minStep := refreshIneffectiveBackoff
+	if lead < minStep {
+		minStep = lead
 	}
-	return true
+	if step < minStep {
+		step = minStep
+	}
+	if step > remaining {
+		step = remaining
+	}
+	return last.Add(step)
+}
+
+// An identical exchange result can be a capped token. Schedule from
+// this attempt without recording a fictitious successful token replacement.
+func ineffectiveRefreshDue(base, updated *Auth, now time.Time) time.Time {
+	fallback := now.Add(refreshIneffectiveBackoff)
+	if !codexAccessNotReplaced(base, updated) || authAccessToken(updated) == "" {
+		return fallback
+	}
+	if _, custom := updated.Runtime.(RefreshEvaluator); custom {
+		return fallback
+	}
+	expiry, ok := updated.ExpirationTime()
+	if !ok || !expiry.After(now) {
+		return fallback
+	}
+	lead := authPreferredInterval(updated)
+	if lead <= 0 {
+		configured := ProviderRefreshLead("codex", updated.Runtime)
+		if configured == nil {
+			return fallback
+		}
+		lead = *configured
+	}
+	if expiry.Sub(now) > lead {
+		return fallback
+	}
+	return expiryRefreshDue(now, expiry, lead)
 }
 
 func authPreferredInterval(a *Auth) time.Duration {
@@ -319,33 +339,45 @@ func parseDurationString(raw string) time.Duration {
 	return 0
 }
 
-func authLastRefreshTimestamp(a *Auth) (time.Time, bool) {
-	if a == nil {
-		return time.Time{}, false
-	}
-	if a.Metadata != nil {
-		if ts, ok := lookupMetadataTime(a.Metadata, "last_refresh", "lastRefresh", "last_refreshed_at", "lastRefreshedAt"); ok {
+var lastRefreshKeys = [...]string{"last_refresh", "lastRefresh", "last_refreshed_at", "lastRefreshedAt"}
+
+// LastRefreshTimestampFromMetadata reads the first valid refresh timestamp,
+// preserving alias precedence and accepting seconds, milliseconds and RFC3339.
+func LastRefreshTimestampFromMetadata(meta map[string]any) (time.Time, bool) {
+	for _, key := range lastRefreshKeys {
+		if ts, ok := parseRefreshTimestamp(meta[key]); ok {
 			return ts, true
-		}
-	}
-	if a.Attributes != nil {
-		for _, key := range []string{"last_refresh", "lastRefresh", "last_refreshed_at", "lastRefreshedAt"} {
-			if val := strings.TrimSpace(a.Attributes[key]); val != "" {
-				if ts, ok := parseTimeValue(val); ok {
-					return ts, true
-				}
-			}
 		}
 	}
 	return time.Time{}, false
 }
 
-func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
-	for _, key := range keys {
-		if val, ok := meta[key]; ok {
-			if ts, ok1 := parseTimeValue(val); ok1 {
-				return ts, true
-			}
+func parseRefreshTimestamp(raw any) (time.Time, bool) {
+	switch v := raw.(type) {
+	case int:
+		raw = int64(v)
+	case time.Time:
+		if !v.IsZero() && v.UTC().Year() >= 1 && v.UTC().Year() <= 9999 {
+			return v.UTC(), true
+		}
+		return time.Time{}, false
+	}
+	if ts, ok := parseTimeValue(raw); ok && !ts.IsZero() && ts.UTC().Year() >= 1 && ts.UTC().Year() <= 9999 {
+		return ts.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func authLastRefreshTimestamp(a *Auth) (time.Time, bool) {
+	if a == nil {
+		return time.Time{}, false
+	}
+	if ts, ok := LastRefreshTimestampFromMetadata(a.Metadata); ok {
+		return ts, true
+	}
+	for _, key := range lastRefreshKeys {
+		if ts, ok := parseRefreshTimestamp(a.Attributes[key]); ok {
+			return ts, true
 		}
 	}
 	return time.Time{}, false
@@ -354,7 +386,7 @@ func lookupMetadataTime(meta map[string]any, keys ...string) (time.Time, bool) {
 func (m *Manager) markRefreshPending(id string, now time.Time) bool {
 	m.mu.Lock()
 	auth, ok := m.auths[id]
-	if !ok || auth == nil || auth.Disabled || auth.Status == StatusDisabled || auth.RequiresSignIn() || auth.AuthKind() == AuthKindAPIKey {
+	if !ok || auth == nil || auth.Disabled || auth.Status == StatusDisabled || auth.RequiresSignIn() || auth.AuthKind() == AuthKindAPIKey || m.claudeRefreshUnavailable(auth) {
 		m.mu.Unlock()
 		return false
 	}
@@ -569,6 +601,11 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 		return nil, &claudeauth.RefreshTokenExpiredError{}
 	}
 
+	// Recheck after taking the per-credential lock: a queued token may have
+	// been removed since the job was scheduled.
+	if m.claudeRefreshUnavailable(auth) {
+		return nil, errors.New("claude credential has no refresh token")
+	}
 	base := auth.Clone()
 	updated, err := exec.Refresh(ctx, base.Clone())
 	if err != nil && errors.Is(err, context.Canceled) {
@@ -668,7 +705,7 @@ func (m *Manager) refreshAuthForRequest(ctx context.Context, id, failedAccessTok
 		updated.LastRefreshedAt = now
 	}
 	if m.shouldRefresh(updated, now) {
-		updated.NextRefreshAfter = now.Add(refreshIneffectiveBackoff)
+		updated.NextRefreshAfter = ineffectiveRefreshDue(base, updated, now)
 	}
 	saved, errUpdate := m.UpdateRefreshedAuth(ctx, base, updated)
 	if errUpdate != nil {

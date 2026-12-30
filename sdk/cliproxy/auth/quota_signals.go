@@ -223,3 +223,32 @@ func mergeQuotaObservation(target, source QuotaState) QuotaState {
 	target.Signals = source.Clone().Signals
 	return target
 }
+
+// Carry passive observations only across updates to the same account.
+// A rotated grant requires a verified account or a shared renewal token.
+func sameQuotaObservationAccount(a, b *Auth) bool {
+	if a == nil || b == nil || a.Provider == "" || a.Provider != b.Provider || a.AuthKind() != b.AuthKind() {
+		return false
+	}
+	field := func(v *Auth, k string) string {
+		if val := authAttribute(v, k); val != "" {
+			return val
+		}
+		return authMetadataString(v, k)
+	}
+	for _, k := range []string{"base_url", "account_id", "account_uuid", "organization_uuid", "pool_account_id", "session_token"} {
+		if field(a, k) != field(b, k) {
+			return false
+		}
+	}
+	if !strings.EqualFold(field(a, "email"), field(b, "email")) {
+		return false
+	}
+	if !CredentialsChanged(a, b) {
+		return true
+	}
+	if id := AccountIdentity(a); id != "" && id == AccountIdentity(b) {
+		return true
+	}
+	return authRefreshToken(a) != "" && authRefreshToken(a) == authRefreshToken(b)
+}

@@ -93,7 +93,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 		}
 	}
 	if lastErr != nil {
-		lastErr = unwrapRequestStopError(lastErr)
+		lastErr = unwrapRequestStopError(m.terminalPoolReset(ctx, normalized, retryModel, opts, lastErr))
 		return cliproxyexecutor.Response{}, lastErr
 	}
 	return cliproxyexecutor.Response{}, &Error{Code: "auth_not_found", Message: "no auth available"}
@@ -146,7 +146,7 @@ func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req clip
 		}
 	}
 	if lastErr != nil {
-		return cliproxyexecutor.Response{}, unwrapRequestStopError(lastErr)
+		return cliproxyexecutor.Response{}, unwrapRequestStopError(m.terminalPoolReset(ctx, normalized, retryModel, opts, lastErr))
 	}
 	return cliproxyexecutor.Response{}, &Error{Code: "auth_not_found", Message: "no auth available"}
 }
@@ -228,10 +228,14 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 		retryRoundWaited = false
 	}
 	if lastErr != nil {
-		lastErr = unwrapRequestStopError(lastErr)
+		lastErr = unwrapRequestStopError(m.terminalPoolReset(ctx, normalized, retryModel, opts, lastErr))
 		var bootstrapErr *streamBootstrapError
 		if errors.As(lastErr, &bootstrapErr) && bootstrapErr != nil {
-			return streamErrorResult(bootstrapErr.Headers(), lastErr), nil
+			headers := bootstrapErr.Headers()
+			if adjusted, ok := lastErr.(*poolResetError); ok {
+				headers = adjusted.Headers()
+			}
+			return streamErrorResult(headers, lastErr), nil
 		}
 		return nil, lastErr
 	}

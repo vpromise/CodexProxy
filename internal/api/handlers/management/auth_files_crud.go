@@ -562,9 +562,6 @@ func (r authFileRuntime) buildAuthFromFileData(path string, data []byte) (*corea
 	if r.manager != nil {
 		if existing, ok := r.manager.GetByID(authID); ok {
 			auth.CreatedAt = existing.CreatedAt
-			if !hasLastRefresh {
-				auth.LastRefreshedAt = existing.LastRefreshedAt
-			}
 			auth.NextRefreshAfter = existing.NextRefreshAfter
 			auth.Runtime = existing.Runtime
 		}

@@ -225,6 +225,7 @@ func synthesizeFileAuths(ctx *SynthesisContext, fullPath string, data []byte) ([
 	}
 	coreauth.ApplyCustomHeadersFromMetadata(a)
 	coreauth.SetOAuthModelAliasesAttribute(a, perAccountModelAliases)
+	a.LastRefreshedAt, _ = coreauth.LastRefreshTimestampFromMetadata(metadata)
 	kind := coreauth.ApplyFileAuthKind(a, metadata)
 	if kind == "" {
 		kind = coreauth.AuthKindOAuth

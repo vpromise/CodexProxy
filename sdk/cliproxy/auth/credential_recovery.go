@@ -18,7 +18,7 @@ func preserveIncomingAuthCooldown(existing, incoming *Auth, now time.Time) {
 	}
 	quotaActive := existing.Quota.Exceeded && (existing.Quota.NextRecoverAt.IsZero() || existing.Quota.NextRecoverAt.After(now))
 	if quotaActive && (!incoming.Quota.Exceeded || existing.Quota.NextRecoverAt.IsZero() || existing.Quota.NextRecoverAt.After(incoming.Quota.NextRecoverAt)) {
-		incoming.Quota = existing.Quota.Clone()
+		applyCooldownFields(&incoming.Quota, existing.Quota)
 	}
 	if existing.Unavailable && (existing.NextRetryAfter.After(now) || quotaActive || isUnauthorizedState(existing.LastError, existing.StatusMessage)) {
 		incoming.Unavailable = true

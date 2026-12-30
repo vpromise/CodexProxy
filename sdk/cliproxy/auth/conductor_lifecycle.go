@@ -102,6 +102,7 @@ func (m *Manager) Register(ctx context.Context, auth *Auth) (*Auth, error) {
 		m.authEpochs[auth.ID] = existing.RegistrationEpoch
 	}
 	previous := m.auths[auth.ID]
+	reconcileLastRefresh(previous, auth)
 	retainClaudeRefreshState(previous, auth, CredentialsChanged(previous, auth))
 	m.authEpochs[auth.ID]++
 	auth.RegistrationEpoch = m.authEpochs[auth.ID]
@@ -258,6 +259,16 @@ func (m *Manager) updateInternal(ctx context.Context, base, auth *Auth, mode upd
 	credentialsChanged := CredentialsChanged(existing, auth)
 	if credentialsChanged {
 		auth.CredentialVersion++
+	}
+	if mode == updateModeReplace || mode == updateModePatch {
+		reconcileLastRefresh(existing, auth)
+	}
+	if sameQuotaObservationAccount(existing, auth) {
+		if existing.Quota.ObservedAt.After(auth.Quota.ObservedAt) {
+			auth.Quota = mergeQuotaObservation(auth.Quota, existing.Quota)
+		}
+	} else if !existing.Quota.ObservedAt.Before(auth.Quota.ObservedAt) {
+		auth.Quota.ClearObservationSignals()
 	}
 	retainClaudeRefreshState(existing, auth, credentialsChanged)
 	if !auth.indexAssigned && auth.Index == "" {
@@ -465,6 +476,7 @@ func (m *Manager) Load(ctx context.Context) error {
 		}
 		auth.EnsureIndex()
 		previous := previousAuths[auth.ID]
+		reconcileLastRefresh(previous, auth)
 		retainClaudeRefreshState(previous, auth, CredentialsChanged(previous, auth))
 		restoreClaudeSignIn(m.store, auth)
 		m.authEpochs[auth.ID]++

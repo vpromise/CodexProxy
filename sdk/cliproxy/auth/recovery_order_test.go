@@ -238,7 +238,7 @@ func TestRecoveryOrderStreamFailurePreservesAffinity(t *testing.T) {
 	late := Result{AuthID: a.ID, Provider: a.Provider, Model: model, AttemptStartedAt: time.Now().Add(-time.Minute)}
 	late.Options.Headers = http.Header{"X-Session-Id": {"session"}}
 	tail := make(chan cliproxyexecutor.StreamChunk, 1)
-	stream := m.wrapStreamResult(ctx, a, late, nil, cliproxyexecutor.StreamChunk{Payload: []byte("first")}, tail, OAuthModelAliasResult{}, false, func() {})
+	stream := m.wrapStreamResult(ctx, a, late, nil, cliproxyexecutor.StreamChunk{Payload: []byte("first")}, tail, OAuthModelAliasResult{}, false, func() {}, cliproxyexecutor.Options{})
 	if got := <-stream.Chunks; string(got.Payload) != "first" {
 		t.Fatal("missing first chunk")
 	}

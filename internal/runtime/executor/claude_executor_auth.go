@@ -364,9 +364,9 @@ func (e *ClaudeExecutor) Refresh(ctx context.Context, auth *cliproxyauth.Auth) (
 	if auth == nil {
 		return nil, fmt.Errorf("claude executor: auth is nil")
 	}
-	refreshToken := claudeauth.ReadMetadataString(&auth.Metadata, "refresh_token")
+	refreshToken := strings.TrimSpace(claudeauth.ReadMetadataString(&auth.Metadata, "refresh_token"))
 	if refreshToken == "" {
-		refreshToken = claudeauth.ReadMetadataString(&auth.Metadata, "refreshToken")
+		refreshToken = strings.TrimSpace(claudeauth.ReadMetadataString(&auth.Metadata, "refreshToken"))
 	}
 	if refreshToken == "" {
 		return auth, nil

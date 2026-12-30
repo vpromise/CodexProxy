@@ -11,7 +11,7 @@ import (
 func IsAuthTokenPayloadKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
 	case "auth_kind", "api_key", "access_token", "accesstoken", "refresh_token", "refreshtoken", "id_token", "idtoken", "session_id",
-		"expired", "last_refresh", "expires_in", "timestamp",
+		"expired", "last_refresh", "lastrefresh", "last_refreshed_at", "lastrefreshedat", "expires_in", "timestamp",
 		"account_id", "account_uuid", "organization_uuid", "pool_account_id",
 		"token_type", "user_code", "verification_uri", "verification_uri_complete":
 		return true
@@ -419,5 +419,34 @@ func cloneAuthMetadataValue(value any) any {
 		return append([]byte(nil), v...)
 	default:
 		return value
+	}
+}
+
+// A metadata-only edit cannot move a known successful refresh backwards.
+// Never copy runtime timestamps from a different credential generation.
+func reconcileLastRefresh(previous, next *Auth) {
+	ts, _ := authLastRefreshTimestamp(next)
+	if previous != nil && (CredentialsChanged(previous, next) || !sameQuotaObservationAccount(previous, next)) {
+		prior, _ := authLastRefreshTimestamp(previous)
+		if next.LastRefreshedAt.Equal(previous.LastRefreshedAt) {
+			next.LastRefreshedAt = time.Time{}
+		}
+		if next.RegistrationEpoch != 0 && !ts.IsZero() && ts.Equal(prior) {
+			// A credential edit on a cloned record may still carry the old aliases.
+			// Clear them together so a restart cannot resurrect a previous grant.
+			for _, key := range lastRefreshKeys {
+				delete(next.Metadata, key)
+				delete(next.Attributes, key)
+			}
+			ts = time.Time{}
+		}
+	} else if previous != nil && previous.LastRefreshedAt.After(next.LastRefreshedAt) {
+		next.LastRefreshedAt = previous.LastRefreshedAt
+	}
+	if ts.After(next.LastRefreshedAt) {
+		next.LastRefreshedAt = ts
+	}
+	if previous != nil && next.LastRefreshedAt.After(ts) && next.Metadata != nil && next.AuthKind() == AuthKindOAuth && (next.Provider == "codex" || next.Provider == "claude") {
+		next.Metadata["last_refresh"] = next.LastRefreshedAt.UTC().Format(time.RFC3339Nano)
 	}
 }
